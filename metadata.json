@@ -1,0 +1,8 @@
+{
+  "name": "TáFeito — Serviços Domésticos e Técnicos em Moçambique",
+  "description": "Plataforma web e PWA de contratação de serviços locais em Moçambique: pedidos gratuitos validados por OTP, negociação direta via WhatsApp e desbloqueio de leads por moedas via M-Pesa e e-Mola com verificação KYC.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
