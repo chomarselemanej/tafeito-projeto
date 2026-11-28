@@ -130,7 +130,7 @@ export const LegalSupportModal: React.FC<LegalSupportModalProps> = ({
             </p>
             <p>
               2. <strong>Intermediação Transparente:</strong> A TáFeito liga clientes a
-              prestadores e empresas verificadas com BI (KYC). Os clientes pedem orçamentos
+              prestadores e empresas verificadas com BI ou Passaporte (KYC). Os clientes pedem orçamentos
               gratuitamente e negociam diretamente via WhatsApp.
             </p>
             <p>
@@ -172,7 +172,7 @@ export const LegalSupportModal: React.FC<LegalSupportModalProps> = ({
             <p>
               2. <strong>Mascaramento &amp; KYC:</strong> Os telefones dos clientes ficam ocultos no
               servidor e só são revelados aos profissionais verificados que desbloquearem o pedido
-              (máx. 3 vagas). Documentos BI são validados exclusivamente pela equipa TáFeito.
+              (máx. 3 vagas). Documentos de identidade (BI ou Passaporte) são validados exclusivamente pela equipa TáFeito.
             </p>
             <p>
               3. <strong>Cookies &amp; Estatísticas:</strong> Usamos cookies essenciais para a sessão e
@@ -190,8 +190,8 @@ export const LegalSupportModal: React.FC<LegalSupportModalProps> = ({
               .
             </p>
             <p>
-              5. <strong>Serviços de Terceiros:</strong> Usamos o Google Firebase (autenticação e
-              armazenamento) e operadores de pagamento móvel (M-Pesa, e-Mola). Não vendemos os
+              5. <strong>Serviços de Terceiros:</strong> Usamos o Supabase (autenticação com Google e
+              armazenamento de dados) e operadores de pagamento móvel (M-Pesa, e-Mola). Não vendemos os
               seus dados.
             </p>
             <p>

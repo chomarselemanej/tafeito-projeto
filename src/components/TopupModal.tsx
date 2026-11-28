@@ -62,8 +62,8 @@ export const TopupModal: React.FC<TopupModalProps> = ({
 
     setSubmitting(true);
     try {
-      const { auth } = await import('../firebase');
-      const idToken = await auth.currentUser?.getIdToken().catch(() => undefined);
+      const { getAccessToken } = await import('../supabase');
+      const idToken = await getAccessToken().catch(() => undefined);
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'X-Requested-With': 'XMLHttpRequest',

@@ -3,28 +3,15 @@ import type express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { getSupabaseAnonClient } from './supabaseAdmin.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 
-function readFirebaseProjectId(): string {
-  try {
-    const cfgPath = path.join(PROJECT_ROOT, 'firebase-applet-config.json');
-    if (fs.existsSync(cfgPath)) {
-      const parsed = JSON.parse(fs.readFileSync(cfgPath, 'utf-8')) as { projectId?: string };
-      if (parsed.projectId) return parsed.projectId;
-    }
-  } catch {
-    // fallback below
-  }
-  return process.env.FIREBASE_PROJECT_ID || '';
-}
-
-const FIREBASE_PROJECT_ID = readFirebaseProjectId();
 const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'chomarselemanej@gmail.com').toLowerCase();
 
-export interface VerifiedFirebaseUser {
+export interface VerifiedUser {
   uid: string;
   email: string;
   emailVerified: boolean;
@@ -69,88 +56,36 @@ export function getSecurityEvents(): SecurityEvent[] {
   return [...securityEvents];
 }
 
-// ============== GOOGLE FIREBASE X.509 PUBLIC CERTS & ID TOKEN VERIFIER ==============
-let cachedCerts: Record<string, string> = {};
-let certsExpiresAt = 0;
+// ============== VERIFICAÇÃO DO TOKEN (SUPABASE AUTH) ==============
+// O Supabase valida a assinatura e a validade do token; guardamos o resultado 60 s
+// em memória para não chamar o Supabase em cada pedido.
+const TOKEN_CACHE_MS = 60_000;
+const tokenCache = new Map<string, { user: VerifiedUser; expires: number }>();
 
-async function getFirebasePublicCerts(): Promise<Record<string, string>> {
-  if (Date.now() < certsExpiresAt && Object.keys(cachedCerts).length > 0) {
-    return cachedCerts;
-  }
-  const resp = await fetch(
-    'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com'
-  );
-  if (!resp.ok) {
-    throw new Error('Falha ao obter certificados públicos Firebase.');
-  }
-  const cacheControl = resp.headers.get('cache-control') || '';
-  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
-  const maxAgeSec = maxAgeMatch ? Number(maxAgeMatch[1]) : 3600;
-  cachedCerts = (await resp.json()) as Record<string, string>;
-  certsExpiresAt = Date.now() + Math.max(60, maxAgeSec) * 1000;
-  return cachedCerts;
-}
+export async function verifyAccessToken(token: string): Promise<VerifiedUser | null> {
+  if (!token || token.length > 4096) return null;
 
-function decodeBase64Url(segment: string): Buffer {
-  const normalized = segment.replace(/-/g, '+').replace(/_/g, '/');
-  const padLen = (4 - (normalized.length % 4)) % 4;
-  return Buffer.from(normalized + '='.repeat(padLen), 'base64');
-}
+  const cached = tokenCache.get(token);
+  if (cached && cached.expires > Date.now()) return cached.user;
 
-export async function verifyFirebaseIdToken(
-  token: string
-): Promise<VerifiedFirebaseUser | null> {
-  if (!token || !FIREBASE_PROJECT_ID) return null;
-  const parts = token.split('.');
-  if (parts.length !== 3) return null;
+  const client = getSupabaseAnonClient();
+  if (!client) return null;
 
   try {
-    const header = JSON.parse(decodeBase64Url(parts[0]).toString('utf-8')) as {
-      alg?: string;
-      kid?: string;
-    };
-    const payload = JSON.parse(decodeBase64Url(parts[1]).toString('utf-8')) as {
-      aud?: string;
-      iss?: string;
-      sub?: string;
-      exp?: number;
-      iat?: number;
-      email?: string;
-      email_verified?: boolean;
-    };
-
-    if (header.alg !== 'RS256' || !header.kid) return null;
-    const certs = await getFirebasePublicCerts();
-    const cert = certs[header.kid];
-    if (!cert) return null;
-
-    const verifier = crypto.createVerify('RSA-SHA256');
-    verifier.update(`${parts[0]}.${parts[1]}`);
-    verifier.end();
-    const validSig = verifier.verify(cert, decodeBase64Url(parts[2]));
-    if (!validSig) return null;
-
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (
-      payload.aud !== FIREBASE_PROJECT_ID ||
-      payload.iss !== `https://securetoken.google.com/${FIREBASE_PROJECT_ID}` ||
-      !payload.sub ||
-      typeof payload.exp !== 'number' ||
-      payload.exp <= nowSec ||
-      typeof payload.iat !== 'number' ||
-      payload.iat > nowSec + 300
-    ) {
-      return null;
-    }
-
-    const email = String(payload.email || '').toLowerCase();
-    const emailVerified = Boolean(payload.email_verified);
-    return {
-      uid: payload.sub,
+    const { data, error } = await client.auth.getUser(token);
+    if (error || !data.user) return null;
+    const email = (data.user.email || '').toLowerCase();
+    const meta = (data.user.user_metadata ?? {}) as Record<string, unknown>;
+    const emailVerified = Boolean(data.user.email_confirmed_at) || meta.email_verified === true;
+    const user: VerifiedUser = {
+      uid: data.user.id,
       email,
       emailVerified,
       isAdmin: emailVerified && email === ADMIN_EMAIL,
     };
+    if (tokenCache.size > 500) tokenCache.clear();
+    tokenCache.set(token, { user, expires: Date.now() + TOKEN_CACHE_MS });
+    return user;
   } catch {
     return null;
   }
@@ -158,11 +93,11 @@ export async function verifyFirebaseIdToken(
 
 export async function extractVerifiedUser(
   req: express.Request
-): Promise<VerifiedFirebaseUser | null> {
+): Promise<VerifiedUser | null> {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
   const token = authHeader.slice(7).trim();
-  return verifyFirebaseIdToken(token);
+  return verifyAccessToken(token);
 }
 
 export async function requireAdmin(
@@ -194,7 +129,7 @@ export async function requireAdmin(
     res.status(403).json({ error: 'Acesso reservado ao administrador verificado.' });
     return;
   }
-  (req as express.Request & { verifiedUser?: VerifiedFirebaseUser }).verifiedUser = user;
+  (req as express.Request & { verifiedUser?: VerifiedUser }).verifiedUser = user;
   next();
 }
 
@@ -237,8 +172,8 @@ export function httpsAndHeadersMiddleware(
       "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
       "font-src 'self' https://fonts.gstatic.com data:",
       "img-src 'self' data: blob: https:",
-      "connect-src 'self' https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com https://*.googleapis.com https://*.firebaseio.com https://*.firebaseapp.com https://identitytoolkit.googleapis.com https://securetoken.googleapis.com https://firestore.googleapis.com https://accounts.google.com",
-      "frame-src 'self' https://accounts.google.com https://*.firebaseapp.com",
+      "connect-src 'self' https://*.supabase.co wss://*.supabase.co https://www.googletagmanager.com https://*.google-analytics.com https://*.analytics.google.com",
+      "frame-src 'self' https://accounts.google.com",
       "worker-src 'self' blob:",
       "object-src 'none'",
       "base-uri 'self'",
@@ -254,18 +189,12 @@ export function blockExposedFilesMiddleware(
   next: express.NextFunction
 ): void {
   const cleanPath = req.path.toLowerCase();
-  const isViteModuleImport =
-    process.env.NODE_ENV !== 'production' && Object.prototype.hasOwnProperty.call(req.query, 'import');
-
-  if (cleanPath === '/firebase-applet-config.json' && isViteModuleImport) {
-    next();
-    return;
-  }
 
   const blockedPatterns = [
     /^\/\.(?!well-known)/,
     /^\/(server\.ts|package\.json|package-lock\.json|bun\.lock|tsconfig\.json|vite\.config\.ts)$/,
-    /^\/(firebase-blueprint\.json|firebase-applet-config\.json|firestore\.rules|firestore\.rules\.test\.ts|security_spec\.md|walkthrough\.md|eslint\.config\.mjs)$/,
+    /^\/(supabase|reference)(\/|$)/,
+    /^\/(readme\.md|revisao-firebase\.md|migracao-supabase\.md)$/,
   ];
   if (blockedPatterns.some((re) => re.test(cleanPath))) {
     logSecurityEvent({

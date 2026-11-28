@@ -26,6 +26,7 @@ import {
   requireAdmin,
   strictCorsAndCsrfMiddleware,
 } from './src/security/serverSecurity.ts';
+import { creditTopupInDb } from './src/security/supabaseAdmin.ts';
 import {
   getOtpConfigStatus,
   sendOtpChallenge,
@@ -164,6 +165,8 @@ function ensureStore(): TafeitoPersistedState {
             : INITIAL_PERSISTED_STATE.coinTransactions,
         kycStatus: parsed.kycStatus ?? INITIAL_PERSISTED_STATE.kycStatus,
         idDocumentUrl: parsed.idDocumentUrl ?? INITIAL_PERSISTED_STATE.idDocumentUrl,
+        idDocumentType: parsed.idDocumentType === 'Passaporte' ? 'Passaporte' : 'BI',
+        idDocumentNumber: parsed.idDocumentNumber ?? INITIAL_PERSISTED_STATE.idDocumentNumber,
         kycProfiles: (
           Array.isArray(parsed.kycProfiles) && parsed.kycProfiles.length > 0
             ? parsed.kycProfiles
@@ -309,6 +312,7 @@ app.get('/api/state', async (req, res) => {
           ...p,
           phone: maskPhoneForPublic(p.phone),
           idDocumentUrl: p.isPrimaryAccount ? p.idDocumentUrl : '',
+          idDocumentNumber: p.isPrimaryAccount ? p.idDocumentNumber : '',
         })),
   });
 });
@@ -408,16 +412,39 @@ app.put('/api/state', async (req, res) => {
     return;
   }
 
+  let nextIdDocumentType: 'BI' | 'Passaporte' | undefined;
+  let nextIdDocumentNumber: string | undefined;
   if (incoming.idDocumentUrl !== undefined) {
     if (
       typeof incoming.idDocumentUrl !== 'string' ||
       !isValidSafeImageDataUrl(incoming.idDocumentUrl, 400000)
     ) {
       res.status(400).json({
-        error: 'Documento BI inválido ou acima do tamanho máximo permitido (400 KB).',
+        error: 'Documento de identidade (BI/Passaporte) inválido ou acima do tamanho máximo permitido (400 KB).',
       });
       return;
     }
+    const rawType = incoming.idDocumentType ?? 'BI';
+    if (rawType !== 'BI' && rawType !== 'Passaporte') {
+      res.status(400).json({ error: 'Tipo de documento inválido. Use BI ou Passaporte.' });
+      return;
+    }
+    const rawNumber = String(incoming.idDocumentNumber ?? '')
+      .toUpperCase()
+      .replace(/[\s-]+/g, '');
+    const numberOk =
+      rawType === 'Passaporte' ? /^[A-Z0-9]{6,12}$/.test(rawNumber) : /^\d{12}[A-Z]$/.test(rawNumber);
+    if (!numberOk) {
+      res.status(400).json({
+        error:
+          rawType === 'Passaporte'
+            ? 'Número de passaporte inválido (6 a 12 letras/números).'
+            : 'Número de BI inválido (12 dígitos seguidos de 1 letra).',
+      });
+      return;
+    }
+    nextIdDocumentType = rawType;
+    nextIdDocumentNumber = rawNumber;
   }
 
   const nextAvailability =
@@ -511,6 +538,8 @@ app.put('/api/state', async (req, res) => {
     ...(incoming.idDocumentUrl !== undefined
       ? {
           idDocumentUrl: incoming.idDocumentUrl,
+          idDocumentType: nextIdDocumentType,
+          idDocumentNumber: nextIdDocumentNumber,
           kycStatus: 'Pendente' as const,
         }
       : {}),
@@ -591,7 +620,7 @@ app.post('/api/leads/:leadId/unlock', sensitiveActionLimiter, (req, res) => {
 
   if (store.kycStatus !== 'Verificado') {
     res.status(403).json({
-      error: 'Conta Pendente: a validação do cadastro/BI é realizada pela equipa operacional TáFeito.',
+      error: 'Conta Pendente: a validação do cadastro (BI/Passaporte) é realizada pela equipa operacional TáFeito.',
     });
     return;
   }
@@ -706,6 +735,8 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     ok: true,
     kycStatus: store.kycStatus,
     idDocumentUrl: store.idDocumentUrl,
+    idDocumentType: store.idDocumentType,
+    idDocumentNumber: store.idDocumentNumber,
     kycProfiles: store.kycProfiles ?? [],
     specialties: store.specialties ?? ALL_61_SPECIALTIES,
     leads: store.leads,
@@ -745,7 +776,7 @@ app.post('/api/admin/kyc/:profileId/decision', requireAdmin, (req, res) => {
     ok: true,
     kycStatus: store.kycStatus,
     kycProfiles: store.kycProfiles,
-    message: `BI de ${target.name} atualizado para "${nextStatus}".`,
+    message: `Documento de identidade de ${target.name} atualizado para "${nextStatus}".`,
   });
 });
 
@@ -974,6 +1005,7 @@ async function handleWalletTopup(req: express.Request, res: express.Response): P
   }
 
   processedPaymentRefs.add(reference);
+  const payer = await extractVerifiedUser(req);
   const bonusSuffix = bonusMzn > 0 ? ` (+${bonusMzn} MT bónus)` : '';
   const providerRefInfo = charge.providerTransactionId
     ? ` · Gateway ${charge.providerTransactionId}`
@@ -1001,6 +1033,27 @@ async function handleWalletTopup(req: express.Request, res: express.Response): P
     dateLabel: 'Agora mesmo',
   };
 
+  let creditWarning: string | undefined;
+  if (payer) {
+    const credited = await creditTopupInDb({
+      userId: payer.uid,
+      walletMzn: creditedMzn,
+      coins: coinsCredited,
+      walletTxId: newTx.id,
+      coinTxId: newCoinTx.id,
+      walletLabel: newTx.label,
+      walletDetail: newTx.detail,
+      coinLabel: newCoinTx.label,
+      coinDetail: newCoinTx.detail,
+      provider,
+      amountMzn,
+    });
+    if (!credited.ok) {
+      creditWarning = 'Pagamento confirmado, mas o crédito na conta ficou pendente. Contacte o suporte com a referência ' + reference + '.';
+      console.error('[TOPUP] Falha a creditar na base de dados:', reference, credited.error);
+    }
+  }
+
   store = {
     ...store,
     walletBalanceMzn: Math.min(100000, store.walletBalanceMzn + creditedMzn),
@@ -1022,7 +1075,9 @@ async function handleWalletTopup(req: express.Request, res: express.Response): P
     bonusMzn,
     walletBalanceMzn: store.walletBalanceMzn,
     transaction: newTx,
-    message: `Pagamento de ${amountMzn} MT via ${providerLabel} confirmado! +${coinsCredited} Moedas adicionadas à carteira.`,
+    message:
+      creditWarning ??
+      `Pagamento de ${amountMzn} MT via ${providerLabel} confirmado! +${coinsCredited} Moedas adicionadas à carteira.`,
   });
 }
 

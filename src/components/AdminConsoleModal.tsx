@@ -15,13 +15,13 @@ import {
   X,
   XCircle,
 } from 'lucide-react';
-import { auth } from '../firebase';
+import { getAccessToken, getCurrentUid } from '../supabase';
 import {
-  adminRefundLeadInFirestore,
-  adminSetUserKycStatusInFirestore,
-  fetchFirestoreUsersForAdmin,
-  type FirestoreAdminUserRecord,
-} from '../services/firestoreSync';
+  adminRefundLeadInDb,
+  adminSetUserKycStatusInDb,
+  fetchUsersForAdmin,
+  type AdminUserRecord,
+} from '../services/supabaseSync';
 import type {
   CoinTransaction,
   KycProfile,
@@ -29,7 +29,7 @@ import type {
   LeadItem,
   SpecialtyItem,
 } from '../types/dajeito';
-import { sanitizeImageDataUrl } from '../utils/security';
+import { idDocumentShortLabel, sanitizeImageDataUrl } from '../utils/security';
 
 interface SecurityEventItem {
   id: string;
@@ -78,7 +78,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const [error, setError] = useState<string | null>(null);
 
   const [serverKycProfiles, setServerKycProfiles] = useState<KycProfile[]>(kycProfiles);
-  const [cloudUsers, setCloudUsers] = useState<FirestoreAdminUserRecord[]>([]);
+  const [cloudUsers, setCloudUsers] = useState<AdminUserRecord[]>([]);
   const [specialtySearch, setSpecialtySearch] = useState('');
   const [coinDrafts, setCoinDrafts] = useState<Record<string, number>>({});
   const [securityEvents, setSecurityEvents] = useState<SecurityEventItem[]>([]);
@@ -93,9 +93,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const getAdminHeaders = async (withJson = true): Promise<Record<string, string>> => {
-    const token = await auth.currentUser?.getIdToken(true);
+    const token = await getAccessToken();
     if (!token) {
-      throw new Error('Sessão Firebase expirada. Inicie sessão novamente como administrador.');
+      throw new Error('Sessão expirada. Inicie sessão novamente como administrador.');
     }
     return {
       Authorization: `Bearer ${token}`,
@@ -138,12 +138,12 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         setCoinDrafts(drafts);
       }
 
-      if (auth.currentUser) {
+      if (await getCurrentUid()) {
         try {
-          const users = await fetchFirestoreUsersForAdmin();
+          const users = await fetchUsersForAdmin();
           setCloudUsers(users);
         } catch {
-          // Firestore admin list optional if offline
+          // A lista de contas é opcional se estiver offline
         }
       }
     } catch (err) {
@@ -217,24 +217,24 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     }
   };
 
-  const handleFirestoreUserKyc = async (targetUid: string, status: KycStatus) => {
+  const handleCloudUserKyc = async (targetUid: string, status: KycStatus) => {
     setBusyId(`fs-${targetUid}`);
     setError(null);
     setNotice(null);
     try {
-      await adminSetUserKycStatusInFirestore(targetUid, status);
+      await adminSetUserKycStatusInDb(targetUid, status);
       setCloudUsers((prev) =>
         prev.map((u) => (u.uid === targetUid ? { ...u, kycStatus: status } : u))
       );
-      if (auth.currentUser?.uid === targetUid) {
+      if ((await getCurrentUid()) === targetUid) {
         onAdminStatePatch({
           kycStatus: status,
-          banner: `Conta Firestore atualizada para ${status}.`,
+          banner: `Conta atualizada para ${status}.`,
         });
       }
-      setNotice(`Utilizador Firestore atualizado para "${status}".`);
+      setNotice(`Utilizador atualizado para "${status}".`);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erro ao atualizar BI no Firestore.');
+      setError(err instanceof Error ? err.message : 'Erro ao atualizar BI.');
     } finally {
       setBusyId(null);
     }
@@ -305,9 +305,10 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
         prependCoinTx: data.coinTransaction,
         banner: data.message,
       });
-      if (auth.currentUser && data.coinTransaction) {
-        void adminRefundLeadInFirestore({
-          adminUid: auth.currentUser.uid,
+      const adminUid = await getCurrentUid();
+      if (adminUid && data.coinTransaction) {
+        void adminRefundLeadInDb({
+          adminUid,
           nextCoinsBalance: nextCoins,
           coinTx: data.coinTransaction,
         }).catch(() => {});
@@ -363,7 +364,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             }`}
           >
             <FileCheck2 className="h-3.5 w-3.5" />
-            <span>Aprovar BIs ({serverKycProfiles.length + cloudUsers.length})</span>
+            <span>Aprovar identidades ({serverKycProfiles.length + cloudUsers.length})</span>
           </button>
           <button
             type="button"
@@ -428,7 +429,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <div className="space-y-6">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  Validação de Bilhete de Identidade (KYC)
+                  Validação de Identidade — BI ou Passaporte (KYC)
                 </h3>
                 <p className="text-xs text-slate-500">
                   Apenas contas com estado <strong>Verificado</strong> podem desbloquear contactos de
@@ -464,17 +465,31 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             {prof.status}
                           </span>
                         </div>
-                        <p className="mb-3 text-xs text-slate-600">{prof.specialtySummary}</p>
+                        <p className="mb-2 text-xs text-slate-600">{prof.specialtySummary}</p>
+                        <p className="mb-3 flex flex-wrap items-center gap-2 text-xs">
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                              prof.idDocumentType === 'Passaporte'
+                                ? 'bg-violet-100 text-violet-800'
+                                : 'bg-sky-100 text-sky-800'
+                            }`}
+                          >
+                            {idDocumentShortLabel(prof.idDocumentType)}
+                          </span>
+                          <span className="font-mono font-bold text-slate-700">
+                            {prof.idDocumentNumber || 'Nº não indicado'}
+                          </span>
+                        </p>
 
                         {safeImg ? (
                           <img
                             src={safeImg}
-                            alt={`BI de ${prof.name}`}
+                            alt={`${idDocumentShortLabel(prof.idDocumentType)} de ${prof.name}`}
                             className="mb-4 max-h-44 w-full rounded-xl border border-slate-200 bg-slate-50 object-contain"
                           />
                         ) : (
                           <div className="mb-4 rounded-xl border border-dashed border-slate-200 bg-slate-50 p-4 text-center text-xs text-slate-400">
-                            Sem imagem de BI anexada
+                            Sem imagem de {idDocumentShortLabel(prof.idDocumentType)} anexada
                           </div>
                         )}
                       </div>
@@ -487,7 +502,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
                           <BadgeCheck className="h-3.5 w-3.5" />
-                          <span>Aprovar BI</span>
+                          <span>Aprovar {idDocumentShortLabel(prof.idDocumentType)}</span>
                         </button>
                         <button
                           type="button"
@@ -507,7 +522,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
               {cloudUsers.length > 0 && (
                 <div className="space-y-3 pt-2">
                   <h4 className="text-sm font-extrabold text-slate-900">
-                    Contas Google / Firestore em Nuvem
+                    Contas Google em Nuvem
                   </h4>
                   <div className="grid gap-3 md:grid-cols-2">
                     {cloudUsers.map((cu) => {
@@ -536,10 +551,24 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                               {cu.kycStatus}
                             </span>
                           </div>
+                          <p className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                                cu.idDocumentType === 'Passaporte'
+                                  ? 'bg-violet-100 text-violet-800'
+                                  : 'bg-sky-100 text-sky-800'
+                              }`}
+                            >
+                              {idDocumentShortLabel(cu.idDocumentType)}
+                            </span>
+                            <span className="font-mono font-bold text-slate-700">
+                              {cu.idDocumentNumber || 'Nº não indicado'}
+                            </span>
+                          </p>
                           {safeImg && (
                             <img
                               src={safeImg}
-                              alt={`BI Firestore de ${cu.displayName}`}
+                              alt={`${idDocumentShortLabel(cu.idDocumentType)} de ${cu.displayName}`}
                               className="mt-2 max-h-36 w-full rounded-lg border border-slate-200 bg-white object-contain"
                             />
                           )}
@@ -547,7 +576,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <button
                               type="button"
                               disabled={busyId === `fs-${cu.uid}`}
-                              onClick={() => void handleFirestoreUserKyc(cu.uid, 'Verificado')}
+                              onClick={() => void handleCloudUserKyc(cu.uid, 'Verificado')}
                               className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
                             >
                               Aprovar na Nuvem
@@ -555,7 +584,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <button
                               type="button"
                               disabled={busyId === `fs-${cu.uid}`}
-                              onClick={() => void handleFirestoreUserKyc(cu.uid, 'Rejeitado')}
+                              onClick={() => void handleCloudUserKyc(cu.uid, 'Rejeitado')}
                               className="flex-1 rounded-lg border border-red-200 bg-white px-3 py-1.5 text-xs font-bold text-red-700 hover:bg-red-50"
                             >
                               Rejeitar
@@ -784,7 +813,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   </div>
                   <div className="rounded-xl border border-slate-200 bg-white p-3">
                     <span className="block text-[11px] font-semibold text-slate-500">
-                      Gemini IA &amp; Firebase
+                      Gemini IA &amp; Supabase
                     </span>
                     <span
                       className={`mt-1 inline-block rounded px-2 py-0.5 text-xs font-extrabold ${
@@ -793,7 +822,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           : 'bg-blue-100 text-[#0052cc]'
                       }`}
                     >
-                      {healthStatus.geminiConfigured ? 'Tudo Ativo' : 'Firebase Ativo'}
+                      {healthStatus.geminiConfigured ? 'Tudo Ativo' : 'Supabase Ativo'}
                     </span>
                   </div>
                 </div>
@@ -851,7 +880,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
 
                 <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
                   <span className="inline-block rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
-                    Passo 3 · Domínio &amp; Firebase Auth
+                    Passo 3 · Domínio &amp; Login Google
                   </span>
                   <h4 className="mt-2 text-sm font-extrabold text-slate-900">
                     Autorizar o Domínio para Login Google
@@ -862,8 +891,8 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       <code>tafeito.com</code>) via CNAME/A para o seu alojamento.
                     </li>
                     <li>
-                      Na consola Firebase (<strong>Authentication &gt; Settings &gt; Authorized domains</strong>),
-                      adicione o novo domínio para que o login Google funcione sem bloqueio.
+                      No Supabase (<strong>Authentication &gt; URL Configuration</strong>), defina o <em>Site URL</em> e
+                      adicione o novo domínio em <em>Redirect URLs</em> para o login Google funcionar.
                     </li>
                   </ol>
                 </div>
@@ -890,12 +919,12 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                     </li>
                   </ul>
                   <a
-                    href="https://console.firebase.google.com/project/abiding-cascade-2kpm1/authentication/settings"
+                    href="https://supabase.com/dashboard/project/_/auth/url-configuration"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="mt-3 inline-flex items-center gap-1.5 text-xs font-bold text-[#0052cc] hover:underline"
                   >
-                    <span>Abrir Domínios Autorizados no Firebase</span>
+                    <span>Abrir URLs de Redirecionamento no Supabase</span>
                     <ExternalLink className="h-3.5 w-3.5" />
                   </a>
                 </div>

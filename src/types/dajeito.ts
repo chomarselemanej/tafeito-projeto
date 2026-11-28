@@ -11,6 +11,7 @@ export type LeadUrgency =
 export type MaterialsProvider = 'Cliente fornece' | 'Profissional fornece';
 
 export type KycStatus = 'Pendente' | 'Verificado' | 'Rejeitado';
+export type IdDocumentType = 'BI' | 'Passaporte';
 
 export interface ServiceCategory {
   id: string;
@@ -85,6 +86,8 @@ export interface KycProfile {
   specialtySummary: string;
   province: string;
   idDocumentUrl: string;
+  idDocumentType?: IdDocumentType;
+  idDocumentNumber?: string;
   status: KycStatus;
   ratingAvg: number;
   reviewsCount: number;
@@ -213,6 +216,8 @@ export interface TafeitoPersistedState {
   coinTransactions: CoinTransaction[];
   kycStatus: KycStatus;
   idDocumentUrl: string;
+  idDocumentType?: IdDocumentType;
+  idDocumentNumber?: string;
   kycProfiles: KycProfile[];
   specialties: SpecialtyItem[];
   leadReviews: LeadReview[];

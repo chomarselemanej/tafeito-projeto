@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Coins,
-  FileCheck2,
   Flag,
   History,
   Lock,
@@ -15,12 +14,10 @@ import {
   Settings,
   ShieldAlert,
 } from 'lucide-react';
+import { IdDocumentUploader } from './IdDocumentUploader';
 import { ModoEmpresaRecruitment } from './ModoEmpresaRecruitment';
 import {
   sanitizeExternalUrl,
-  sanitizeImageDataUrl,
-  validateBiDataUrl,
-  validateBiImageFile,
 } from '../utils/security';
 import type {
   ApplicationStatus,
@@ -29,6 +26,7 @@ import type {
   CompanyJobVacancy,
   JobApplication,
   KycStatus,
+  IdDocumentType,
   LeadItem,
   WalletTransaction,
 } from '../types/dajeito';
@@ -38,6 +36,8 @@ interface EmpresaDashboardProps {
   coinsBalance: number;
   kycStatus: KycStatus;
   idDocumentUrl: string;
+  idDocumentType?: IdDocumentType;
+  idDocumentNumber?: string;
   leads: LeadItem[];
   transactions: WalletTransaction[];
   coinTransactions: CoinTransaction[];
@@ -49,7 +49,7 @@ interface EmpresaDashboardProps {
   onOpenTopup: (amount: number) => void;
   onUnlockLead: (leadId: string) => void;
   onReportLead: (leadId: string, reason: string) => void;
-  onUploadBi: (dataUrl: string) => void;
+  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string) => void;
   onSaveBusinessConfig: (next: BusinessConfig) => void;
   onPublishVacancy: (vacancy: CompanyJobVacancy) => void;
   onToggleVacancyStatus: (vacancyId: string) => void;
@@ -80,6 +80,8 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
   coinsBalance,
   kycStatus,
   idDocumentUrl,
+  idDocumentType,
+  idDocumentNumber,
   leads,
   transactions,
   coinTransactions,
@@ -103,7 +105,6 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
   const [savedNote, setSavedNote] = useState<string | null>(null);
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
-  const [biError, setBiError] = useState<string | null>(null);
 
   useEffect(() => {
     setConfigDraft(businessConfig);
@@ -116,30 +117,6 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
     setTimeout(() => setSavedNote(null), 3000);
   };
 
-  const handleBiFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setBiError(null);
-    const fileErr = validateBiImageFile(file);
-    if (fileErr) {
-      setBiError(fileErr);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      const dataErr = validateBiDataUrl(result);
-      if (dataErr) {
-        setBiError(dataErr);
-        return;
-      }
-      onUploadBi(result);
-      setSavedNote(
-        'BI anexado! Estado definido como Pendente para validação externa pela equipa TáFeito.'
-      );
-    };
-    reader.readAsDataURL(file);
-  };
 
   return (
     <section className="mx-auto max-w-6xl px-4 py-10 sm:px-6 lg:px-8">
@@ -211,8 +188,8 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
             <div>
               <p className="font-bold">
                 {kycStatus === 'Pendente'
-                  ? 'Conta Pendente de Verificação (BI)'
-                  : 'BI Rejeitado — Atualize o documento'}
+                  ? 'Conta Pendente de Verificação (BI/Passaporte)'
+                  : 'Documento Rejeitado — Atualize o BI/Passaporte'}
               </p>
               <p className="text-xs text-amber-800">
                 Profissionais e empresas pendentes não podem desbloquear contactos até validação
@@ -226,7 +203,7 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
               onClick={() => setActiveSubTab('dados')}
               className="rounded-lg border border-amber-400 bg-white px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
             >
-              Anexar BI
+              Anexar BI/Passaporte
             </button>
           </div>
         </div>
@@ -286,7 +263,7 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
           }`}
         >
           <Settings className="h-3.5 w-3.5" />
-          <span>Perfil, BI (KYC) &amp; Dados</span>
+          <span>Perfil, Identidade (KYC) &amp; Dados</span>
         </button>
       </div>
 
@@ -550,7 +527,7 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
         >
           <div>
             <h2 className="mb-1 text-lg font-bold text-slate-900">
-              Verificação KYC (Bilhete de Identidade) &amp; Dados da Empresa
+              Verificação KYC (BI ou Passaporte) &amp; Dados da Empresa
             </h2>
             <p className="text-xs text-slate-500">
               Anexe o BI para obter o selo <strong>Verificado</strong> e libertar o desbloqueio de
@@ -565,45 +542,20 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
             </div>
           )}
 
-          {biError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700">
-              {biError}
-            </div>
-          )}
-
-          {/* Upload de BI (KYC) */}
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <FileCheck2 className="h-5 w-5 text-[#0052cc]" />
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    Bilhete de Identidade (BI) · Estado: {kycStatus}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    Ao enviar um novo BI, a conta aguarda análise externa pela equipa TáFeito (a
-                    aprovação não é autónoma).
-                  </p>
-                </div>
-              </div>
-              <label className="cursor-pointer rounded-lg bg-[#0052cc] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#003e9c]">
-                Carregar / Atualizar BI
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  onChange={handleBiFileChange}
-                />
-              </label>
-            </div>
-            {sanitizeImageDataUrl(idDocumentUrl) && (
-              <img
-                src={sanitizeImageDataUrl(idDocumentUrl)}
-                alt="Documento BI anexado"
-                className="mt-3 max-h-48 rounded-lg border border-slate-200 bg-white object-contain"
-              />
-            )}
-          </div>
+          {/* Validação de identidade (KYC): BI ou Passaporte */}
+          <IdDocumentUploader
+            kycStatus={kycStatus}
+            idDocumentUrl={idDocumentUrl}
+            idDocumentType={idDocumentType}
+            idDocumentNumber={idDocumentNumber}
+            helpText="Pode usar o BI ou o Passaporte. Ao enviar um novo documento, a conta aguarda análise externa pela equipa TáFeito (a aprovação não é autónoma)."
+            onSubmit={onUploadBi}
+            onSubmitted={(t) =>
+              setSavedNote(
+                `${t === 'Passaporte' ? 'Passaporte' : 'BI'} anexado! Estado definido como Pendente para validação externa pela equipa TáFeito.`
+              )
+            }
+          />
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>

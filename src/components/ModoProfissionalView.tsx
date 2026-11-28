@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Coins,
-  FileCheck2,
   Flag,
   History,
   Lock,
@@ -20,17 +19,16 @@ import {
   Wallet,
 } from 'lucide-react';
 import { COIN_PACKAGES, MOZ_HIERARCHICAL_LOCATIONS } from '../data/dajeitoData';
+import { IdDocumentUploader } from './IdDocumentUploader';
 import { formatIsoDatePt, FullCalendarPicker } from './FullCalendarPicker';
 import {
   sanitizeExternalUrl,
-  sanitizeImageDataUrl,
-  validateBiDataUrl,
-  validateBiImageFile,
 } from '../utils/security';
 import type {
   BusinessConfig,
   CoinTransaction,
   KycStatus,
+  IdDocumentType,
   LeadItem,
   ProNotificationItem,
   WalletTransaction,
@@ -47,6 +45,8 @@ interface ModoProfissionalViewProps {
   coinsBalance: number;
   kycStatus: KycStatus;
   idDocumentUrl: string;
+  idDocumentType?: IdDocumentType;
+  idDocumentNumber?: string;
   leads: LeadItem[];
   walletTransactions: WalletTransaction[];
   coinTransactions: CoinTransaction[];
@@ -62,7 +62,7 @@ interface ModoProfissionalViewProps {
   onUnlockLead: (leadId: string) => void;
   onCompleteLead: (leadId: string) => void;
   onReportLead: (leadId: string, reason: string) => void;
-  onUploadBi: (dataUrl: string) => void;
+  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string) => void;
   onSaveProProfile: (fullName: string, bio: string) => void;
   onSaveMatchingPreferences: (provinces: string[], notificationsEnabled: boolean) => void;
   onMarkNotificationsRead: () => void;
@@ -120,6 +120,8 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
   coinsBalance,
   kycStatus,
   idDocumentUrl,
+  idDocumentType,
+  idDocumentNumber,
   leads,
   walletTransactions,
   coinTransactions,
@@ -143,7 +145,6 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
   const [subTab, setSubTab] = useState<'inicio' | 'trabalhos' | 'carteira' | 'historico' | 'perfil'>('inicio');
   const [reportingId, setReportingId] = useState<string | null>(null);
   const [reportReason, setReportReason] = useState('');
-  const [biError, setBiError] = useState<string | null>(null);
   const [bioDraft, setBioDraft] = useState(proBio);
   const [nameDraft, setNameDraft] = useState(profileFullName);
   const [profileSavedNote, setProfileSavedNote] = useState<string | null>(null);
@@ -185,31 +186,6 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
     const base = 5110;
     return base + completedJobsCount * 650;
   }, [completedJobsCount]);
-
-  const handleBiFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setBiError(null);
-    const fileErr = validateBiImageFile(file);
-    if (fileErr) {
-      setBiError(fileErr);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      const dataErr = validateBiDataUrl(result);
-      if (dataErr) {
-        setBiError(dataErr);
-        return;
-      }
-      onUploadBi(result);
-      setProfileSavedNote(
-        'BI enviado para análise externa da equipa TáFeito. A validação de cadastro não é autónoma.'
-      );
-    };
-    reader.readAsDataURL(file);
-  };
 
   const renderLeadCard = (lead: LeadItem) => {
     const unlocksCount = lead.unlocksCount ?? (lead.unlocked ? 1 : 0);
@@ -610,7 +586,7 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             onClick={() => setSubTab('perfil')}
             className="shrink-0 rounded-xl border border-amber-400 bg-white px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
           >
-            Ver / Atualizar BI
+            Ver / Atualizar identidade
           </button>
         </div>
       )}
@@ -921,7 +897,7 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
           <div className="flex items-center gap-2">
             <User className="h-5 w-5 text-[#0052cc]" />
             <h2 className="text-lg font-extrabold text-slate-900">
-              Perfil Profissional &amp; Bilhete de Identidade (BI)
+              Perfil Profissional &amp; Identidade (BI ou Passaporte)
             </h2>
           </div>
 
@@ -932,44 +908,19 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             </div>
           )}
 
-          {biError && (
-            <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-xs font-bold text-red-700">
-              {biError}
-            </div>
-          )}
-
-          <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
-                <FileCheck2 className="h-5 w-5 text-[#0052cc]" />
-                <div>
-                  <p className="text-sm font-bold text-slate-900">
-                    Bilhete de Identidade (BI) · Estado: {kycStatus}
-                  </p>
-                  <p className="text-xs text-slate-600">
-                    A aprovação de novos documentos é realizada exclusivamente pela equipa externa da
-                    TáFeito (não há aprovação autónoma no aplicativo).
-                  </p>
-                </div>
-              </div>
-              <label className="cursor-pointer rounded-lg bg-[#0052cc] px-3.5 py-2 text-xs font-bold text-white hover:bg-[#003e9c]">
-                Enviar / Atualizar BI
-                <input
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  className="hidden"
-                  onChange={handleBiFileChange}
-                />
-              </label>
-            </div>
-            {sanitizeImageDataUrl(idDocumentUrl) && (
-              <img
-                src={sanitizeImageDataUrl(idDocumentUrl)}
-                alt="Bilhete de Identidade anexado"
-                className="mt-3 max-h-48 rounded-lg border border-slate-200 bg-white object-contain"
-              />
-            )}
-          </div>
+          <IdDocumentUploader
+            kycStatus={kycStatus}
+            idDocumentUrl={idDocumentUrl}
+            idDocumentType={idDocumentType}
+            idDocumentNumber={idDocumentNumber}
+            helpText="Pode validar a sua identidade com o BI ou com o Passaporte. A aprovação é realizada exclusivamente pela equipa externa da TáFeito (não há aprovação autónoma no aplicativo)."
+            onSubmit={onUploadBi}
+            onSubmitted={(t) =>
+              setProfileSavedNote(
+                `${t === 'Passaporte' ? 'Passaporte' : 'BI'} enviado para análise externa da equipa TáFeito. A validação de cadastro não é autónoma.`
+              )
+            }
+          />
 
           <div className="grid gap-4 sm:grid-cols-2">
             <div>

@@ -779,6 +779,8 @@ export const INITIAL_KYC_PROFILES: KycProfile[] = [
     specialtySummary: 'Eletricidade, Canalização, Climatização & Limpeza',
     province: 'Maputo Cidade',
     idDocumentUrl: makeSampleBiSvg('TáFeito Serviços Lda', '110104598231B'),
+    idDocumentType: 'BI',
+    idDocumentNumber: '110104598231B',
     status: 'Verificado',
     ratingAvg: 0,
     reviewsCount: 0,
@@ -791,6 +793,8 @@ export const INITIAL_KYC_PROFILES: KycProfile[] = [
     specialtySummary: 'Pedreiro, Pintura & Tijoleira',
     province: 'Maputo Província (Matola)',
     idDocumentUrl: makeSampleBiSvg('Bento Macamo', '110500443198J'),
+    idDocumentType: 'BI',
+    idDocumentNumber: '110500443198J',
     status: 'Pendente',
     ratingAvg: 0,
     reviewsCount: 0,
@@ -947,6 +951,8 @@ export const INITIAL_PERSISTED_STATE: TafeitoPersistedState = {
   ],
   kycStatus: 'Pendente',
   idDocumentUrl: makeSampleBiSvg('TáFeito Serviços Lda', '110104598231B'),
+  idDocumentType: 'BI',
+  idDocumentNumber: '110104598231B',
   kycProfiles: INITIAL_KYC_PROFILES,
   specialties: ALL_61_SPECIALTIES,
   leadReviews: [],
@@ -997,9 +1003,9 @@ export const FAQ_ITEMS: FaqItem[] = [
   },
   {
     id: 'faq-verificacao',
-    question: 'Como funciona a verificação dos profissionais (BI / KYC)?',
+    question: 'Como funciona a verificação dos profissionais (BI ou Passaporte / KYC)?',
     answer:
-      'Todos os prestadores e empresas submetem o Bilhete de Identidade (BI) no perfil. Enquanto o documento não for validado pela equipa operacional da TáFeito, a conta fica Pendente e não pode desbloquear contactos de clientes.',
+      'Todos os prestadores e empresas submetem o Bilhete de Identidade (BI) ou o Passaporte no perfil. Enquanto o documento não for validado pela equipa operacional da TáFeito, a conta fica Pendente e não pode desbloquear contactos de clientes.',
   },
   {
     id: 'faq-preco-chegada',

@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import Logo from './components/Logo';
-import { onAuthStateChanged, type User } from 'firebase/auth';
 import {
   BadgeCheck,
   ChevronDown,
@@ -13,23 +12,22 @@ import {
   ShieldCheck,
   Star,
 } from 'lucide-react';
-import { auth, signInWithGoogle, signOutFirebase } from './firebase';
+import { getAccessToken, onAuthChange, signInWithGoogle, signOutApp, type AppUser } from './supabase';
 import {
-  createApplicationInFirestore,
-  createLeadInFirestore,
-  createReviewInFirestore,
-  createVacancyInFirestore,
-  ensureUserFirestoreDocs,
-  reportLeadSpamInFirestore,
+  createApplicationInDb,
+  createLeadInDb,
+  createReviewInDb,
+  createVacancyInDb,
+  ensureUserRecords,
+  reportLeadSpamInDb,
   subscribeUserPrivateAndLedger,
-  toggleVacancyStatusInFirestore,
-  topupInFirestore,
-  unlockLeadInFirestore,
-  updateApplicationStatusInFirestore,
-  updateUserAvailabilityInFirestore,
-  updateUserProfileInFirestore,
-  uploadBiInFirestore,
-} from './services/firestoreSync';
+  toggleVacancyStatusInDb,
+  unlockLeadInDb,
+  updateApplicationStatusInDb,
+  updateUserAvailabilityInDb,
+  updateUserProfileInDb,
+  uploadBiInDb,
+} from './services/supabaseSync';
 import { AdminConsoleModal } from './components/AdminConsoleModal';
 import { EmpresaDashboard } from './components/EmpresaDashboard';
 import { CookieConsentBanner } from './components/CookieConsentBanner';
@@ -55,6 +53,7 @@ import type {
   CompanyJobVacancy,
   JobApplication,
   KycStatus,
+  IdDocumentType,
   LeadItem,
   LeadReview,
   TafeitoPersistedState,
@@ -84,29 +83,29 @@ export default function App() {
   const [clientRating, setClientRating] = useState(5);
   const [clientComment, setClientComment] = useState('');
   const [activeMegaCatId, setActiveMegaCatId] = useState<string | null>(null);
-  const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
+  const [authUser, setAuthUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
 
   const isAdminUser = Boolean(
-    firebaseUser?.emailVerified &&
-      firebaseUser.email?.toLowerCase() === 'chomarselemanej@gmail.com'
+    authUser?.emailVerified &&
+      authUser.email?.toLowerCase() === 'chomarselemanej@gmail.com'
   );
 
   useEffect(() => {
-    const unsubAuth = onAuthStateChanged(auth, (user) => {
-      setFirebaseUser(user);
+    const unsubAuth = onAuthChange((user) => {
+      setAuthUser(user);
       setAuthReady(true);
     });
     return () => unsubAuth();
   }, []);
 
   useEffect(() => {
-    if (!authReady || !firebaseUser) return;
+    if (!authReady || !authUser) return;
     let active = true;
-    let unsubFirestore: (() => void) | undefined;
+    let unsubCloud: (() => void) | undefined;
 
-    void ensureUserFirestoreDocs(firebaseUser)
+    void ensureUserRecords(authUser)
       .then((boot) => {
         if (!active) return;
         const nameParts = boot.displayName.split(/\s+/);
@@ -117,6 +116,8 @@ export default function App() {
           walletBalanceMzn: boot.walletBalanceMzn,
           coinsBalance: boot.coinsBalance,
           idDocumentUrl: boot.idDocumentUrl || prev.idDocumentUrl,
+          idDocumentType: boot.idDocumentType,
+          idDocumentNumber: boot.idDocumentNumber || prev.idDocumentNumber,
           profile: {
             ...prev.profile,
             firstName: nameParts[0] || prev.profile.firstName,
@@ -126,7 +127,7 @@ export default function App() {
           },
         }));
 
-        unsubFirestore = subscribeUserPrivateAndLedger(firebaseUser.uid, {
+        unsubCloud = subscribeUserPrivateAndLedger(authUser.uid, {
           onAccountUpdate: (patch) => {
             if (!active) return;
             setState((prev) => {
@@ -143,6 +144,10 @@ export default function App() {
                   : {}),
                 ...(patch.idDocumentUrl !== undefined
                   ? { idDocumentUrl: patch.idDocumentUrl || prev.idDocumentUrl }
+                  : {}),
+                ...(patch.idDocumentType ? { idDocumentType: patch.idDocumentType } : {}),
+                ...(patch.idDocumentNumber !== undefined
+                  ? { idDocumentNumber: patch.idDocumentNumber || prev.idDocumentNumber }
                   : {}),
                 profile: {
                   ...prev.profile,
@@ -196,14 +201,14 @@ export default function App() {
         });
       })
       .catch(() => {
-        // Error surfaced by handleFirestoreError / ErrorBoundary if permission error
+        // Error surfaced by handleDbError / ErrorBoundary if permission error
       });
 
     return () => {
       active = false;
-      unsubFirestore?.();
+      unsubCloud?.();
     };
-  }, [authReady, firebaseUser]);
+  }, [authReady, authUser]);
 
   useEffect(() => {
     let active = true;
@@ -258,15 +263,13 @@ export default function App() {
     if (includeJson) {
       headers['Content-Type'] = 'application/json';
     }
-    if (auth.currentUser) {
-      try {
-        const idToken = await auth.currentUser.getIdToken();
-        if (idToken) {
-          headers.Authorization = `Bearer ${idToken}`;
-        }
-      } catch {
-        // Proceed without token if unavailable
+    try {
+      const idToken = await getAccessToken();
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
       }
+    } catch {
+      // Proceed without token if unavailable
     }
     return headers;
   };
@@ -293,7 +296,11 @@ export default function App() {
           proNotificationsEnabled: next.profile.proNotificationsEnabled,
         },
         ...(options?.includeIdDocumentUrl && next.idDocumentUrl
-          ? { idDocumentUrl: next.idDocumentUrl }
+          ? {
+              idDocumentUrl: next.idDocumentUrl,
+              idDocumentType: next.idDocumentType ?? 'BI',
+              idDocumentNumber: next.idDocumentNumber ?? '',
+            }
           : {}),
       };
       await fetch('/api/state', {
@@ -431,8 +438,8 @@ export default function App() {
       notifications: nextNotifications,
     };
     void persistState(next);
-    if (firebaseUser) {
-      void createLeadInFirestore(firebaseUser.uid, newLead);
+    if (authUser) {
+      void createLeadInDb(authUser.uid, newLead);
     }
   };
 
@@ -462,7 +469,7 @@ export default function App() {
   const handleUnlockLead = async (leadId: string) => {
     if (state.kycStatus !== 'Verificado') {
       setStatusBanner(
-        'Conta Pendente: a validação do cadastro/BI é realizada pela equipa operacional TáFeito e não é autónoma.'
+        'Conta Pendente: a validação do cadastro (BI/Passaporte) é realizada pela equipa operacional TáFeito e não é autónoma.'
       );
       return;
     }
@@ -536,9 +543,9 @@ export default function App() {
           `Contacto de ${unlockedLead.clientName} desbloqueado por ${costCoins} Moedas! Já pode chamar no WhatsApp.`
       );
 
-      if (firebaseUser && data.coinTransaction) {
-        void unlockLeadInFirestore({
-          uid: firebaseUser.uid,
+      if (authUser && data.coinTransaction) {
+        void unlockLeadInDb({
+          uid: authUser.uid,
           proName: actorName,
           lead: unlockedLead,
           nextCoinsBalance: nextCoins,
@@ -561,27 +568,37 @@ export default function App() {
       'Pedido denunciado como falso/spam e enviado para análise da equipa operacional TáFeito.'
     );
     void persistState(next);
-    if (firebaseUser) {
-      void reportLeadSpamInFirestore(leadId);
+    if (authUser) {
+      void reportLeadSpamInDb(leadId);
     }
   };
 
-  const handleUploadBi = (dataUrl: string) => {
+  const handleUploadBi = (dataUrl: string, docType: IdDocumentType, docNumber: string) => {
     const updatedProfiles = (state.kycProfiles ?? []).map((p) =>
-      p.isPrimaryAccount ? { ...p, idDocumentUrl: dataUrl, status: 'Pendente' as KycStatus } : p
+      p.isPrimaryAccount
+        ? {
+            ...p,
+            idDocumentUrl: dataUrl,
+            idDocumentType: docType,
+            idDocumentNumber: docNumber,
+            status: 'Pendente' as KycStatus,
+          }
+        : p
     );
     const next: TafeitoPersistedState = {
       ...state,
       idDocumentUrl: dataUrl,
+      idDocumentType: docType,
+      idDocumentNumber: docNumber,
       kycStatus: 'Pendente',
       kycProfiles: updatedProfiles,
     };
     setStatusBanner(
-      'BI anexado! Estado definido como Pendente para validação externa pela equipa TáFeito (não autónoma).'
+      `${docType === 'Passaporte' ? 'Passaporte' : 'BI'} anexado! Estado definido como Pendente para validação externa pela equipa TáFeito (não autónoma).`
     );
     void persistState(next, { includeIdDocumentUrl: true });
-    if (firebaseUser) {
-      void uploadBiInFirestore(firebaseUser.uid, dataUrl);
+    if (authUser) {
+      void uploadBiInDb(authUser.uid, dataUrl, docType, docNumber);
     }
   };
 
@@ -591,8 +608,8 @@ export default function App() {
       availability: nextAvailability,
     };
     void persistState(next);
-    if (firebaseUser) {
-      void updateUserAvailabilityInFirestore(firebaseUser.uid, nextAvailability);
+    if (authUser) {
+      void updateUserAvailabilityInDb(authUser.uid, nextAvailability);
     }
   };
 
@@ -610,8 +627,8 @@ export default function App() {
       },
     };
     void persistState(next);
-    if (firebaseUser) {
-      void updateUserProfileInFirestore(firebaseUser.uid, fullName, bio);
+    if (authUser) {
+      void updateUserProfileInDb(authUser.uid, fullName, bio);
     }
   };
 
@@ -647,8 +664,8 @@ export default function App() {
       ),
     };
     void persistState(next);
-    if (firebaseUser) {
-      void createReviewInFirestore(firebaseUser.uid, newReview);
+    if (authUser) {
+      void createReviewInDb(authUser.uid, newReview);
     }
   };
 
@@ -667,15 +684,6 @@ export default function App() {
       coinTransactions: [coinTx, ...(prev.coinTransactions ?? [])],
     }));
     setStatusBanner(message);
-    if (firebaseUser) {
-      void topupInFirestore({
-        uid: firebaseUser.uid,
-        nextWalletMzn: newBalanceMzn,
-        nextCoins: newCoinsBalance,
-        walletTx: tx,
-        coinTx,
-      });
-    }
   };
 
   const handleSaveBusinessConfig = async (nextConfig: BusinessConfig) => {
@@ -714,8 +722,8 @@ export default function App() {
       companyVacancies: [vacancy, ...(state.companyVacancies ?? [])],
     };
     void persistState(next);
-    if (firebaseUser) {
-      void createVacancyInFirestore(firebaseUser.uid, vacancy);
+    if (authUser) {
+      void createVacancyInDb(authUser.uid, vacancy);
     }
   };
 
@@ -731,8 +739,8 @@ export default function App() {
       ),
     };
     void persistState(next);
-    if (firebaseUser) {
-      void toggleVacancyStatusInFirestore(vacancyId, nextStatus);
+    if (authUser) {
+      void toggleVacancyStatusInDb(vacancyId, nextStatus);
     }
   };
 
@@ -742,8 +750,8 @@ export default function App() {
       jobApplications: [application, ...(state.jobApplications ?? [])],
     };
     void persistState(next);
-    if (firebaseUser) {
-      void createApplicationInFirestore(firebaseUser.uid, firebaseUser.uid, application);
+    if (authUser) {
+      void createApplicationInDb(authUser.uid, application);
     }
   };
 
@@ -762,8 +770,8 @@ export default function App() {
       ),
     };
     void persistState(next);
-    if (firebaseUser && existingApp) {
-      void updateApplicationStatusInFirestore(existingApp.jobId, applicationId, status, interviewDate);
+    if (authUser && existingApp) {
+      void updateApplicationStatusInDb(existingApp.jobId, applicationId, status, interviewDate);
     }
   };
 
@@ -909,16 +917,16 @@ export default function App() {
                 <span className="hidden sm:inline">Admin</span>
               </button>
             )}
-            {firebaseUser ? (
+            {authUser ? (
               <button
                 type="button"
-                onClick={() => void signOutFirebase()}
-                title={`Conta ligada: ${firebaseUser.email || firebaseUser.displayName || 'Google'}`}
+                onClick={() => void signOutApp()}
+                title={`Conta ligada: ${authUser.email || authUser.displayName || 'Google'}`}
                 className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-slate-700 transition hover:bg-slate-50"
               >
                 <LogOut className="h-3.5 w-3.5 text-slate-500" />
                 <span className="hidden sm:inline">
-                  {(firebaseUser.displayName || 'Conta').split(' ')[0]}
+                  {(authUser.displayName || 'Conta').split(' ')[0]}
                 </span>
               </button>
             ) : (
@@ -1266,7 +1274,7 @@ export default function App() {
                       {state.kycStatus === 'Verificado' && (
                         <span className="inline-flex items-center gap-1 rounded bg-emerald-100 px-2 py-0.5 text-[11px] font-bold text-emerald-800">
                           <BadgeCheck className="h-3.5 w-3.5" />
-                          BI Verificado
+                          Identidade Verificada
                         </span>
                       )}
                       <span className="inline-flex items-center gap-1 rounded bg-amber-100 px-2 py-0.5 text-xs font-bold text-amber-800">
@@ -1324,10 +1332,10 @@ export default function App() {
                     <BadgeCheck className="h-5 w-5" />
                   </div>
                   <h3 className="text-base font-bold text-slate-900">
-                    Profissionais verificados por BI
+                    Profissionais verificados (BI ou Passaporte)
                   </h3>
                   <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-                    Todos os técnicos e empresas passam por validação do Bilhete de Identidade (KYC)
+                    Todos os técnicos e empresas passam por validação do Bilhete de Identidade ou Passaporte (KYC)
                     pela equipa TáFeito antes de desbloquearem contactos.
                   </p>
                 </div>
@@ -1690,6 +1698,8 @@ export default function App() {
           coinsBalance={state.coinsBalance ?? 60}
           kycStatus={state.kycStatus ?? 'Pendente'}
           idDocumentUrl={state.idDocumentUrl ?? ''}
+          idDocumentType={state.idDocumentType}
+          idDocumentNumber={state.idDocumentNumber}
           leads={state.leads}
           walletTransactions={state.walletTransactions}
           coinTransactions={state.coinTransactions ?? []}
@@ -1718,6 +1728,8 @@ export default function App() {
           coinsBalance={state.coinsBalance ?? 60}
           kycStatus={state.kycStatus ?? 'Pendente'}
           idDocumentUrl={state.idDocumentUrl ?? ''}
+          idDocumentType={state.idDocumentType}
+          idDocumentNumber={state.idDocumentNumber}
           leads={state.leads}
           transactions={state.walletTransactions}
           coinTransactions={state.coinTransactions ?? []}
@@ -1939,7 +1951,7 @@ export default function App() {
       {isAdminUser && (
         <AdminConsoleModal
           open={adminModalOpen}
-          adminEmail={firebaseUser?.email || 'chomarselemanej@gmail.com'}
+          adminEmail={authUser?.email || 'chomarselemanej@gmail.com'}
           kycProfiles={state.kycProfiles ?? []}
           specialties={state.specialties}
           leads={state.leads}
