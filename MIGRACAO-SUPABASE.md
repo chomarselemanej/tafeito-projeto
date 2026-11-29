@@ -67,12 +67,14 @@ Depois de enviares o projeto novo para o GitHub, apaga estes ficheiros (o GitHub
 No Firebase Console, só apaga o projeto `abiding-cascade-2kpm1` depois de o site novo estar a funcionar há alguns dias.
 
 ## Segurança das moedas (testado)
-`supabase/test_schema.sql` corre 27 verificações num Postgres real, incluindo: o utilizador não consegue pôr moedas a si próprio, desbloquear sem pagar, forjar transações, auto-verificar o BI nem ver contactos sem desbloquear; o 4.º profissional é recusado; o crédito é idempotente.
+`supabase/test_schema.sql` corre 43 verificações num Postgres real, incluindo: o utilizador não consegue pôr moedas a si próprio, desbloquear sem pagar, forjar transações, auto-verificar o BI nem ver contactos sem desbloquear; o 4.º profissional é recusado; o crédito é idempotente.
 Para repetir: `psql -f supabase/test_schema.sql` num Postgres local.
 
-## Passaporte como alternativa ao BI (validação de identidade)
-Profissionais e empresas podem validar a identidade com **BI** ou **Passaporte** (tipo + número + fotografia).
-- **Base de dados já existente:** volta a correr `supabase/schema.sql` no SQL Editor. Acrescenta `id_document_type` ('BI' por defeito) e `id_document_number` à tabela `user_private` sem perder dados.
-- **Formulário:** `src/components/IdDocumentUploader.tsx` (partilhado pelo modo Profissional e pelo painel da Empresa). BI = 12 dígitos + 1 letra; Passaporte = 6 a 12 letras/números.
-- **Painel Admin:** cada cartão mostra a etiqueta BI/Passaporte, o número e a imagem; os botões passam a dizer "Aprovar BI" / "Aprovar Passaporte".
-- A aprovação continua exclusiva do administrador (enviar um Passaporte não verifica a conta).
+## Identidade (BI, Passaporte ou DIRE), categorias e bloqueio de ofertas
+- **Base de dados já existente:** volta a correr `supabase/schema.sql` no SQL Editor (seguro repetir). Acrescenta a `user_private` o tipo (`BI`, `Passaporte` ou `DIRE`), o número e a **data de validade**, e a `profiles` as categorias de notificação (até 5).
+- **Validade obrigatória:** a base de dados recusa documentos expirados e o administrador não consegue aprovar um documento sem validade ou expirado. Trocar o documento volta a conta a "Pendente".
+- **Categorias em vez de províncias:** o profissional escolhe até 5 categorias (registo e painel) e só recebe pedidos dessas categorias.
+- **Bloqueio de ofertas:** sem aprovação do administrador (ou com documento expirado) o profissional não recebe notificações nem desbloqueia contactos (interface, servidor e base de dados).
+- **Consola Admin:** cada cartão mostra tipo, número, validade (com aviso de EXPIRADO) e categorias; o botão Aprovar fica desativado se faltar a validade ou estiver expirada, e a mensagem de sucesso já não desaparece depois de aprovar.
+- **OTP:** se o SMS/WhatsApp falhar, ou o servidor estiver indisponível, o código aparece no ecrã e já vem preenchido, para ninguém ficar bloqueado.
+- Testes: `psql -f supabase/test_schema.sql` (43 verificações, todas a passar).

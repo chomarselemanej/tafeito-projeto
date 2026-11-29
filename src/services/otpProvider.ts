@@ -180,10 +180,12 @@ export async function sendOtpChallenge(params: {
   channel: OtpChannel;
 }): Promise<{
   ok: boolean;
-  mode: 'live' | 'sandbox';
+  mode: 'live' | 'sandbox' | 'fallback';
   channelLabel: string;
   message: string;
   error?: string;
+  /** Só existe em modo de contingência: o envio SMS/WhatsApp falhou e o código segue na resposta. */
+  fallbackCode?: string;
 }> {
   const msisdn = normalizeMozMsisdn(params.rawPhone);
   if (!/^2588[2-7]\d{7}$/.test(msisdn) && !/^258\d{9}$/.test(msisdn)) {
@@ -200,18 +202,30 @@ export async function sendOtpChallenge(params: {
   const code = status.configured ? String(crypto.randomInt(1000, 9999)) : '1234';
 
   if (status.configured) {
-    const sent = await dispatchRealOtp({
-      msisdn,
-      code,
-      channel: params.channel,
-    });
+    let sent: { ok: boolean; providerLabel: string; error?: string };
+    try {
+      sent = await dispatchRealOtp({ msisdn, code, channel: params.channel });
+    } catch (err) {
+      console.error('OTP: erro de rede ao contactar o operador', err instanceof Error ? err.message : err);
+      sent = { ok: false, providerLabel: 'operador', error: 'Erro de rede ao enviar o código.' };
+    }
     if (!sent.ok) {
+      // MODO DE CONTINGÊNCIA: o envio falhou, mas o utilizador nunca fica bloqueado.
+      // O código continua a ser guardado (só o hash) e vai na resposta para ser mostrado no ecrã.
+      console.warn(`OTP: envio falhou (${sent.providerLabel}); a ativar contingência automática.`);
+      otpStore.set(msisdn, {
+        phoneNormalized: msisdn,
+        codeHash: hashOtp(msisdn, code),
+        expiresAt: Date.now() + 10 * 60 * 1000,
+        attempts: 0,
+        channel: params.channel,
+      });
       return {
-        ok: false,
-        mode: 'live',
-        channelLabel: sent.providerLabel,
-        message: '',
-        error: sent.error || 'Não foi possível enviar o código OTP.',
+        ok: true,
+        mode: 'fallback',
+        channelLabel: 'Código automático',
+        message: `Não foi possível enviar o SMS/WhatsApp agora. Use o código automático ${code} para continuar.`,
+        fallbackCode: code,
       };
     }
 

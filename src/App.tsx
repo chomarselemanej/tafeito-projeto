@@ -1,8 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import Logo from './components/Logo';
+import { AuthModal, type AuthMode } from './components/AuthModal';
+import heroTechnicianImg from './assets/images/hero_dajeito_technician_1795708477665.jpg';
+import serviceAcImg from './assets/images/service_climatizacao_ac_1795708478498.jpg';
+import serviceSolarImg from './assets/images/service_eletricidade_solar_1795708478077.jpg';
+import serviceCleaningImg from './assets/images/service_limpeza_casa_1795708476762.jpg';
 import {
   BadgeCheck,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Crosshair,
   LogIn,
   LogOut,
@@ -12,7 +19,8 @@ import {
   ShieldCheck,
   Star,
 } from 'lucide-react';
-import { getAccessToken, onAuthChange, signInWithGoogle, signOutApp, type AppUser } from './supabase';
+import { getAccessToken, onAuthChange, signOutApp, type AppUser, type PortalKind } from './supabase';
+import { isIdDocumentExpired } from './utils/security';
 import {
   createApplicationInDb,
   createLeadInDb,
@@ -20,6 +28,7 @@ import {
   createVacancyInDb,
   ensureUserRecords,
   reportLeadSpamInDb,
+  saveProCategoriesInDb,
   subscribeUserPrivateAndLedger,
   toggleVacancyStatusInDb,
   unlockLeadInDb,
@@ -37,14 +46,17 @@ import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButto
 import { QuoteModal, type PrefillLocationData } from './components/QuoteModal';
 import { TopupModal } from './components/TopupModal';
 import {
-  AVERAGE_PRICES,
   CLIENT_RECOMMENDATIONS,
   COIN_PACKAGES,
   FAQ_ITEMS,
+  HOME_TIPS,
+  HOME_TOP_SERVICES,
   INITIAL_PERSISTED_STATE,
+  leadMatchesProCategories,
   MEGA_CATEGORIES,
   MOZ_CITIES,
   QUICK_SUGGESTIONS,
+  sanitizeProCategories,
 } from './data/dajeitoData';
 import type {
   ApplicationStatus,
@@ -62,11 +74,32 @@ import type {
 
 type ActiveView = 'client' | 'profissional' | 'empresa';
 
+/** Imagem de cada cartão de "Principais serviços pedidos" (pela ordem de AVERAGE_PRICES). */
+const TOP_SERVICE_IMAGES: (string | undefined)[] = [undefined, undefined, serviceSolarImg, serviceCleaningImg, serviceAcImg];
+
+/** Lista plana de serviços para as sugestões da barra de pesquisa. */
+const SEARCH_OPTIONS: { label: string; prefill: string; group: string }[] = (() => {
+  const seen = new Set<string>();
+  const out: { label: string; prefill: string; group: string }[] = [];
+  for (const cat of MEGA_CATEGORIES) {
+    for (const grp of cat.groups) {
+      for (const it of grp.items) {
+        if (seen.has(it.label)) continue;
+        seen.add(it.label);
+        out.push({ label: it.label, prefill: it.prefill, group: cat.label });
+      }
+    }
+  }
+  return out;
+})();
+
 export default function App() {
   const [view, setView] = useState<ActiveView>('client');
   const [state, setState] = useState<TafeitoPersistedState>(INITIAL_PERSISTED_STATE);
 
   const [heroService, setHeroService] = useState('');
+  const [heroSuggestOpen, setHeroSuggestOpen] = useState(false);
+  const topServicesRef = useRef<HTMLDivElement>(null);
   const [heroCity, setHeroCity] = useState('Maputo Cidade');
   const [heroLocationData, setHeroLocationData] = useState<PrefillLocationData | undefined>(undefined);
   const [heroGpsLoading, setHeroGpsLoading] = useState(false);
@@ -86,6 +119,15 @@ export default function App() {
   const [authUser, setAuthUser] = useState<AppUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
   const [adminModalOpen, setAdminModalOpen] = useState(false);
+  const [authModal, setAuthModal] = useState<{
+    open: boolean;
+    mode: AuthMode;
+    portal: PortalKind;
+    phone: string;
+    email: string;
+  }>({ open: false, mode: 'login', portal: 'cliente', phone: '', email: '' });
+  const [quickPhone, setQuickPhone] = useState('');
+  const [quickEmail, setQuickEmail] = useState('');
 
   const isAdminUser = Boolean(
     authUser?.emailVerified &&
@@ -118,8 +160,10 @@ export default function App() {
           idDocumentUrl: boot.idDocumentUrl || prev.idDocumentUrl,
           idDocumentType: boot.idDocumentType,
           idDocumentNumber: boot.idDocumentNumber || prev.idDocumentNumber,
+          idDocumentExpiry: boot.idDocumentExpiry || prev.idDocumentExpiry,
           profile: {
             ...prev.profile,
+            proCategories: boot.proCategories.length > 0 ? boot.proCategories : prev.profile.proCategories,
             firstName: nameParts[0] || prev.profile.firstName,
             lastName: nameParts.slice(1).join(' ') || prev.profile.lastName,
             email: boot.email || prev.profile.email,
@@ -149,6 +193,9 @@ export default function App() {
                 ...(patch.idDocumentNumber !== undefined
                   ? { idDocumentNumber: patch.idDocumentNumber || prev.idDocumentNumber }
                   : {}),
+                ...(patch.idDocumentExpiry !== undefined
+                  ? { idDocumentExpiry: patch.idDocumentExpiry || prev.idDocumentExpiry }
+                  : {}),
                 profile: {
                   ...prev.profile,
                   ...(parts
@@ -159,6 +206,9 @@ export default function App() {
                     : {}),
                   ...(patch.email ? { email: patch.email } : {}),
                   ...(patch.proBio ? { proBio: patch.proBio } : {}),
+                  ...(patch.proCategories && patch.proCategories.length > 0
+                    ? { proCategories: patch.proCategories }
+                    : {}),
                 },
               };
             });
@@ -293,6 +343,7 @@ export default function App() {
           lastName: next.profile.lastName,
           proBio: next.profile.proBio,
           proMatchingProvinces: next.profile.proMatchingProvinces,
+          proCategories: next.profile.proCategories,
           proNotificationsEnabled: next.profile.proNotificationsEnabled,
         },
         ...(options?.includeIdDocumentUrl && next.idDocumentUrl
@@ -300,6 +351,7 @@ export default function App() {
               idDocumentUrl: next.idDocumentUrl,
               idDocumentType: next.idDocumentType ?? 'BI',
               idDocumentNumber: next.idDocumentNumber ?? '',
+              idDocumentExpiry: next.idDocumentExpiry ?? '',
             }
           : {}),
       };
@@ -390,18 +442,29 @@ export default function App() {
     );
   };
 
+  const openAuth = (mode: AuthMode, portal: PortalKind = 'cliente', phone = '', email = '') =>
+    setAuthModal({ open: true, mode, portal, phone, email });
+
+  const handleAuthenticated = (portal: PortalKind, isNewAccount: boolean) => {
+    setAuthModal((m) => ({ ...m, open: false }));
+    if (portal === 'profissional') switchToProfissional();
+    else if (portal === 'empresa') switchToEmpresa();
+    else switchToClient();
+    setStatusBanner(isNewAccount ? 'Conta criada com sucesso! Bem-vindo ao TáFeito.' : 'Sessão iniciada.');
+  };
+
   const handleHeroSearch = (e: React.FormEvent) => {
     e.preventDefault();
     openQuoteModal(heroService.trim(), heroCity);
   };
 
   const handleSubmitLead = (newLead: LeadItem) => {
-    const matchingProvinces = state.profile.proMatchingProvinces ?? [];
+    // Ofertas só chegam a profissionais com documento aprovado e dentro da validade,
+    // e só nas categorias que escolheram (até 5).
+    const proApproved =
+      state.kycStatus === 'Verificado' && !isIdDocumentExpired(state.idDocumentExpiry);
     const matchesPro =
-      matchingProvinces.length === 0 ||
-      matchingProvinces.some((p) =>
-        (newLead.province || newLead.city || '').toLowerCase().includes(p.toLowerCase())
-      );
+      proApproved && leadMatchesProCategories(newLead, state.profile.proCategories ?? []);
 
     const nextNotifications = matchesPro
       ? [
@@ -444,18 +507,22 @@ export default function App() {
   };
 
   const handleSaveMatchingPreferences = (
-    provinces: string[],
+    categories: string[],
     notificationsEnabled: boolean
   ) => {
+    const clean = sanitizeProCategories(categories);
     const next: TafeitoPersistedState = {
       ...state,
       profile: {
         ...state.profile,
-        proMatchingProvinces: provinces,
+        proCategories: clean,
         proNotificationsEnabled: notificationsEnabled,
       },
     };
     void persistState(next);
+    if (authUser) {
+      void saveProCategoriesInDb(authUser.uid, clean);
+    }
   };
 
   const handleMarkNotificationsRead = () => {
@@ -467,9 +534,11 @@ export default function App() {
   };
 
   const handleUnlockLead = async (leadId: string) => {
-    if (state.kycStatus !== 'Verificado') {
+    if (state.kycStatus !== 'Verificado' || isIdDocumentExpired(state.idDocumentExpiry)) {
       setStatusBanner(
-        'Conta Pendente: a validação do cadastro (BI/Passaporte) é realizada pela equipa operacional TáFeito e não é autónoma.'
+        state.kycStatus === 'Verificado'
+          ? 'O seu documento de identidade expirou. Envie um documento válido para voltar a receber e responder a ofertas.'
+          : 'Recebimento de ofertas bloqueado: o seu documento (BI, Passaporte ou DIRE) aguarda aprovação do administrador TáFeito.'
       );
       return;
     }
@@ -573,7 +642,12 @@ export default function App() {
     }
   };
 
-  const handleUploadBi = (dataUrl: string, docType: IdDocumentType, docNumber: string) => {
+  const handleUploadBi = (
+    dataUrl: string,
+    docType: IdDocumentType,
+    docNumber: string,
+    docExpiry: string
+  ) => {
     const updatedProfiles = (state.kycProfiles ?? []).map((p) =>
       p.isPrimaryAccount
         ? {
@@ -581,6 +655,7 @@ export default function App() {
             idDocumentUrl: dataUrl,
             idDocumentType: docType,
             idDocumentNumber: docNumber,
+            idDocumentExpiry: docExpiry,
             status: 'Pendente' as KycStatus,
           }
         : p
@@ -590,15 +665,16 @@ export default function App() {
       idDocumentUrl: dataUrl,
       idDocumentType: docType,
       idDocumentNumber: docNumber,
+      idDocumentExpiry: docExpiry,
       kycStatus: 'Pendente',
       kycProfiles: updatedProfiles,
     };
     setStatusBanner(
-      `${docType === 'Passaporte' ? 'Passaporte' : 'BI'} anexado! Estado definido como Pendente para validação externa pela equipa TáFeito (não autónoma).`
+      `${docType} (validade ${docExpiry}) enviado! Estado: Pendente. O recebimento de ofertas fica bloqueado até o administrador aprovar.`
     );
     void persistState(next, { includeIdDocumentUrl: true });
     if (authUser) {
-      void uploadBiInDb(authUser.uid, dataUrl, docType, docNumber);
+      void uploadBiInDb(authUser.uid, dataUrl, docType, docNumber, docExpiry);
     }
   };
 
@@ -833,11 +909,18 @@ export default function App() {
               Como funciona
             </a>
             <a
-              href="#profissionais"
+              href="#para-profissionais"
               onClick={() => setView('client')}
               className="transition hover:text-[#0052cc]"
             >
-              Profissionais
+              Seja um profissional
+            </a>
+            <a
+              href="#para-empresas"
+              onClick={() => setView('client')}
+              className="transition hover:text-[#0052cc]"
+            >
+              Para Empresas
             </a>
             <a
               href="#seguranca"
@@ -930,113 +1013,292 @@ export default function App() {
                 </span>
               </button>
             ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  void signInWithGoogle().catch(() => {
-                    setStatusBanner('Login Google cancelado ou popup bloqueado.');
-                  });
-                }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-[#0052cc] transition hover:bg-blue-50"
-              >
-                <LogIn className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Entrar</span>
-              </button>
+              <>
+                <button
+                  type="button"
+                  onClick={() => openAuth('login')}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-bold text-[#0052cc] transition hover:bg-blue-50"
+                >
+                  <LogIn className="h-3.5 w-3.5" />
+                  <span className="hidden sm:inline">Entrar</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openAuth('register', 'cliente')}
+                  className="hidden rounded-lg bg-[#0052cc] px-3 py-2 text-xs font-bold text-white transition hover:bg-[#003e9c] sm:inline-flex"
+                >
+                  Criar conta
+                </button>
+              </>
             )}
           </div>
         </div>
+
+        {/* Barra de categorias (só no portal do cliente) */}
+        {view === 'client' && (
+          <div className="border-t border-slate-200 bg-slate-50">
+            <div className="mx-auto max-w-7xl px-3 sm:px-6 lg:px-8">
+              <div
+                className="flex items-center gap-1 overflow-x-auto py-2 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+                aria-label="Categorias de serviços"
+              >
+                {MEGA_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveMegaCatId(cat.id);
+                      document.getElementById('categorias')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    }}
+                    className="flex shrink-0 items-center gap-1.5 rounded-full px-3 py-1.5 text-xs font-semibold text-slate-600 transition hover:bg-white hover:text-[#0052cc] hover:shadow-sm"
+                  >
+                    <span aria-hidden="true">{cat.emoji}</span>
+                    <span className="whitespace-nowrap">{cat.label}</span>
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </header>
 
       {/* ================= VISÃO DO CLIENTE ================= */}
       {view === 'client' && (
         <main>
           {/* HERO SECTION */}
-          <section className="bg-gradient-to-br from-[#0a1f44] via-[#003e9c] to-[#0052cc] px-4 pb-20 pt-14 text-white">
-            <div className="mx-auto max-w-5xl text-center">
-              <span className="mb-4 inline-block rounded-full bg-white/15 px-3.5 py-1 text-xs font-semibold uppercase tracking-wider text-blue-100 backdrop-blur-sm">
-                🇲🇿 Serviços em todo Moçambique · 61 Especialidades
-              </span>
-              <h1 className="mb-4 text-3xl font-extrabold leading-tight sm:text-5xl">
-                Conectamos quem precisa com quem sabe fazer.
-              </h1>
-              <p className="mx-auto mb-8 max-w-2xl text-base text-blue-100 sm:text-lg">
-                Peça orçamentos gratuitos em segundos e negocie diretamente no WhatsApp com até 3
-                empresas verificadas da sua cidade ou bairro.
-              </p>
+          <section className="border-b border-slate-200 bg-gradient-to-b from-blue-50 to-slate-50 px-4 pb-14 pt-10">
+            <div className="mx-auto grid max-w-7xl items-center gap-10 sm:px-2 lg:grid-cols-12 lg:px-6">
+              <div className="space-y-6 lg:col-span-7">
+                <span className="inline-flex items-center gap-2 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs font-bold text-[#0052cc] shadow-sm">
+                  <span className="h-2 w-2 animate-pulse rounded-full bg-[#0052cc]" />
+                  🇲🇿 Serviços em todo Moçambique · {state.specialties?.length ?? 61} especialidades
+                </span>
+                <h1 className="text-3xl font-extrabold leading-[1.12] tracking-tight text-[#0a1f44] sm:text-5xl">
+                  Conectamos quem precisa com{' '}
+                  <span className="text-[#0052cc]">quem sabe fazer.</span>
+                </h1>
+                <p className="max-w-2xl text-base text-slate-600 sm:text-lg">
+                  Encontre profissionais verificados com BI ou Passaporte, peça orçamentos gratuitos
+                  em segundos e negocie diretamente no WhatsApp com até 3 empresas da sua cidade ou
+                  bairro.
+                </p>
 
-              {/* Barra de Pesquisa Principal */}
-              <form
-                onSubmit={handleHeroSearch}
-                className="mx-auto flex max-w-3xl flex-col gap-2 rounded-2xl bg-white p-2 text-slate-800 shadow-xl sm:flex-row"
-              >
-                <div className="flex flex-1 items-center gap-2 border-b border-slate-200 px-3 py-2 sm:border-b-0 sm:border-r sm:py-0">
-                  <Search className="h-5 w-5 shrink-0 text-[#0052cc]" />
-                  <input
-                    type="text"
-                    value={heroService}
-                    onChange={(e) => setHeroService(e.target.value)}
-                    placeholder="O que precisa? Ex: Eletricista, Limpeza, AC..."
-                    className="w-full text-sm placeholder-slate-400 outline-none sm:text-base"
-                  />
-                </div>
-
-                <div className="flex items-center gap-2 px-3 py-2 sm:w-56 sm:py-0">
-                  <MapPin className="h-5 w-5 shrink-0 text-[#0052cc]" />
-                  <select
-                    value={MOZ_CITIES.includes(heroCity) ? heroCity : MOZ_CITIES[0]}
-                    onChange={(e) => {
-                      setHeroCity(e.target.value);
-                      setHeroLocationData(undefined);
+                {/* Barra de pesquisa com sugestões */}
+                <div className="relative max-w-2xl">
+                  <form
+                    onSubmit={(e) => {
+                      setHeroSuggestOpen(false);
+                      handleHeroSearch(e);
                     }}
-                    className="w-full bg-transparent text-sm font-medium text-slate-700 outline-none sm:text-base"
+                    className="flex flex-col gap-2 rounded-2xl border border-slate-200 bg-white p-2 text-slate-800 shadow-lg sm:flex-row"
                   >
-                    {MOZ_CITIES.map((city) => (
-                      <option key={city} value={city}>
-                        {city}
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    onClick={handleHeroDetectGps}
-                    disabled={heroGpsLoading}
-                    title="Detetar minha localização exata por GPS"
-                    className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 text-[11px] font-bold text-[#0052cc] hover:bg-blue-100 disabled:opacity-50"
-                  >
-                    <Crosshair className="h-3.5 w-3.5" />
-                    <span>{heroGpsLoading ? '...' : 'GPS'}</span>
-                  </button>
+                    <div className="flex flex-1 items-center gap-2 border-b border-slate-200 px-3 py-2 sm:border-b-0 sm:border-r sm:py-0">
+                      <Search className="h-5 w-5 shrink-0 text-[#0052cc]" />
+                      <input
+                        type="text"
+                        value={heroService}
+                        onChange={(e) => {
+                          setHeroService(e.target.value);
+                          setHeroSuggestOpen(true);
+                        }}
+                        onFocus={() => setHeroSuggestOpen(true)}
+                        onBlur={() => setTimeout(() => setHeroSuggestOpen(false), 150)}
+                        placeholder="O que precisa? Ex: Eletricista, Limpeza, AC..."
+                        autoComplete="off"
+                        className="w-full bg-transparent py-2 text-sm placeholder-slate-400 outline-none sm:text-base"
+                      />
+                    </div>
+
+                    <div className="flex items-center gap-2 px-3 py-2 sm:w-52 sm:py-0">
+                      <MapPin className="h-5 w-5 shrink-0 text-[#0052cc]" />
+                      <select
+                        value={MOZ_CITIES.includes(heroCity) ? heroCity : MOZ_CITIES[0]}
+                        onChange={(e) => {
+                          setHeroCity(e.target.value);
+                          setHeroLocationData(undefined);
+                        }}
+                        className="w-full bg-transparent text-sm font-medium text-slate-700 outline-none"
+                      >
+                        {MOZ_CITIES.map((city) => (
+                          <option key={city} value={city}>
+                            {city}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        onClick={handleHeroDetectGps}
+                        disabled={heroGpsLoading}
+                        title="Detetar minha localização exata por GPS"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-lg bg-blue-50 px-2 py-1 text-[11px] font-bold text-[#0052cc] hover:bg-blue-100 disabled:opacity-50"
+                      >
+                        <Crosshair className="h-3.5 w-3.5" />
+                        <span>{heroGpsLoading ? '...' : 'GPS'}</span>
+                      </button>
+                    </div>
+
+                    <button
+                      type="submit"
+                      className="shrink-0 rounded-xl bg-[#0052cc] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#003e9c]"
+                    >
+                      Pedir orçamento
+                    </button>
+                  </form>
+
+                  {heroSuggestOpen &&
+                    heroService.trim().length >= 2 &&
+                    (() => {
+                      const q = heroService.trim().toLowerCase();
+                      const matches = SEARCH_OPTIONS.filter(
+                        (o) => o.label.toLowerCase().includes(q) || o.group.toLowerCase().includes(q)
+                      ).slice(0, 6);
+                      if (matches.length === 0) return null;
+                      return (
+                        <ul className="absolute left-0 right-0 z-30 mt-2 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+                          {matches.map((o) => (
+                            <li key={o.label}>
+                              <button
+                                type="button"
+                                onMouseDown={(e) => e.preventDefault()}
+                                onClick={() => {
+                                  setHeroSuggestOpen(false);
+                                  setHeroService(o.label);
+                                  openQuoteModal(o.prefill, heroCity);
+                                }}
+                                className="flex w-full items-center justify-between gap-3 px-4 py-2.5 text-left text-sm hover:bg-blue-50"
+                              >
+                                <span className="font-semibold text-slate-800">{o.label}</span>
+                                <span className="shrink-0 text-xs text-slate-400">{o.group}</span>
+                              </button>
+                            </li>
+                          ))}
+                        </ul>
+                      );
+                    })()}
                 </div>
 
-                <button
-                  type="submit"
-                  className="shrink-0 rounded-xl bg-[#0052cc] px-6 py-3 text-sm font-bold text-white transition hover:bg-[#003e9c] sm:text-base"
-                >
-                  Pedir Orçamento
-                </button>
-              </form>
-
-              {/* Sugestões Rápidas */}
-              <div className="mt-5 flex flex-wrap items-center justify-center gap-2 text-xs sm:text-sm">
-                <span className="text-blue-200">Mais procurados:</span>
-                {QUICK_SUGGESTIONS.map((item) => (
-                  <button
-                    key={item.label}
-                    type="button"
-                    onClick={() => openQuoteModal(item.prefill, heroCity)}
-                    className="rounded-full bg-white/10 px-3 py-1 transition hover:bg-white/20"
-                  >
-                    {item.label}
-                  </button>
-                ))}
+                {/* Sugestões rápidas */}
+                <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm">
+                  <span className="mr-1 font-bold text-slate-500">Populares:</span>
+                  {QUICK_SUGGESTIONS.map((item) => (
+                    <button
+                      key={item.label}
+                      type="button"
+                      onClick={() => openQuoteModal(item.prefill, heroCity)}
+                      className="rounded-full border border-slate-200 bg-white px-3 py-1.5 font-semibold text-slate-700 transition hover:border-[#0052cc] hover:bg-[#0052cc] hover:text-white"
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
               </div>
+
+              {/* Foto + selo de verificação */}
+              <div className="relative lg:col-span-5">
+                <div className="relative aspect-[4/4.3] overflow-hidden rounded-3xl border-4 border-white bg-slate-200 shadow-2xl">
+                  <img
+                    src={heroTechnicianImg}
+                    alt="Técnico profissional TáFeito a trabalhar"
+                    className="h-full w-full object-cover"
+                    loading="eager"
+                  />
+                  <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent to-transparent" />
+                  <div className="absolute inset-x-5 bottom-5 flex items-center gap-3 rounded-2xl border border-slate-200 bg-white/95 p-4 shadow-lg backdrop-blur">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-blue-50 text-[#0052cc]">
+                      <BadgeCheck className="h-6 w-6" />
+                    </div>
+                    <div>
+                      <p className="text-sm font-extrabold text-slate-900">Profissionais verificados</p>
+                      <p className="text-xs text-slate-600">
+                        Identidade validada pela equipa TáFeito com BI ou Passaporte
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          {/* PRINCIPAIS SERVIÇOS PEDIDOS (carrossel) */}
+          <section id="precos" className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+            <div className="mb-8 flex items-end justify-between gap-4">
+              <div>
+                <h2 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">
+                  Principais serviços pedidos
+                </h2>
+                <p className="mt-1 text-sm text-slate-600 sm:text-base">
+                  Os serviços mais realizados de cada categoria com preços transparentes
+                </p>
+              </div>
+              <div className="flex shrink-0 gap-2">
+                <button
+                  type="button"
+                  aria-label="Serviços anteriores"
+                  onClick={() => topServicesRef.current?.scrollBy({ left: -320, behavior: 'smooth' })}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-[#0052cc] hover:text-[#0052cc]"
+                >
+                  <ChevronLeft className="h-5 w-5" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="Próximos serviços"
+                  onClick={() => topServicesRef.current?.scrollBy({ left: 320, behavior: 'smooth' })}
+                  className="flex h-10 w-10 items-center justify-center rounded-full border border-slate-200 bg-white text-slate-600 transition hover:border-[#0052cc] hover:text-[#0052cc]"
+                >
+                  <ChevronRight className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              ref={topServicesRef}
+              className="-mx-1 flex snap-x snap-mandatory gap-5 overflow-x-auto px-1 pb-3 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+            >
+              {HOME_TOP_SERVICES.map((item, idx) => {
+                const img = TOP_SERVICE_IMAGES[idx];
+                return (
+                  <article
+                    key={item.title}
+                    className="flex w-64 shrink-0 snap-start flex-col overflow-hidden rounded-2xl border border-slate-200 bg-white transition hover:border-blue-300 hover:shadow-md sm:w-72"
+                  >
+                    <div className="relative h-36 bg-gradient-to-br from-[#0a1f44] to-[#0052cc]">
+                      {img && (
+                        <img src={img} alt={item.title} loading="lazy" className="h-full w-full object-cover" />
+                      )}
+                    </div>
+                    <div className="flex flex-1 flex-col justify-between p-4">
+                      <div>
+                        <h3 className="text-base font-bold text-slate-900">{item.title}</h3>
+                        <p className="mt-1 text-sm font-extrabold text-[#0052cc]">{item.from}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openQuoteModal(item.prefill, heroCity)}
+                        className="mt-4 w-full rounded-lg bg-blue-50 py-2 text-xs font-semibold text-[#003e9c] transition hover:bg-[#0052cc] hover:text-white"
+                      >
+                        Pedir orçamento
+                      </button>
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+
+            <div className="mt-6 text-center">
+              <button
+                type="button"
+                onClick={() => openQuoteModal('', heroCity)}
+                className="text-sm font-semibold text-[#0052cc] hover:underline"
+              >
+                Pedir orçamento grátis &rarr;
+              </button>
             </div>
           </section>
 
           {/* CATEGORIAS DE SERVIÇOS COM MEGA-MENU DE SUBCATEGORIAS (HOVER & CLIQUE) */}
           <section
             id="categorias"
-            className="relative z-20 mx-auto -mt-8 max-w-7xl px-4 sm:px-6 lg:px-8"
+            className="relative z-20 mx-auto max-w-7xl scroll-mt-32 px-4 pb-4 sm:px-6 lg:px-8"
           >
             <div
               onMouseLeave={() => setActiveMegaCatId(null)}
@@ -1155,10 +1417,12 @@ export default function App() {
           <section id="como-funciona" className="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
             <div className="mx-auto mb-12 max-w-2xl text-center">
               <h2 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">
-                Como funciona o TáFeito?
+                O que é o TáFeito?
               </h2>
               <p className="mt-2 text-slate-600">
-                Rápido, transparente e gratuito — sem pagamento de serviço dentro da vitrine.
+                O TáFeito é a plataforma completa de contratação de serviços e talentos. Conectamos
+                Profissionais verificados e Empresas a pessoas que precisam de serviços, atendendo
+                com qualidade, facilidade e rapidez.
               </p>
             </div>
 
@@ -1167,10 +1431,10 @@ export default function App() {
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#0052cc] font-bold text-white">
                   1
                 </div>
-                <h3 className="mb-2 text-lg font-bold text-slate-900">Faça o seu pedido grátis</h3>
+                <h3 className="mb-2 text-lg font-bold text-slate-900">1. Faça o seu pedido</h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  Indique o tipo de espaço, urgência, materiais, província/bairro e valide o seu
-                  número com código OTP em menos de 1 minuto.
+                  Fale o que você precisa ou publique uma oportunidade para a sua empresa. É rápido
+                  e de graça!
                 </p>
               </div>
 
@@ -1179,11 +1443,10 @@ export default function App() {
                   2
                 </div>
                 <h3 className="mb-2 text-lg font-bold text-slate-900">
-                  Até 3 orçamentos no WhatsApp
+                  2. Receba propostas e orçamentos
                 </h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  No máximo 3 profissionais/empresas verificados desbloqueiam o seu contacto com
-                  moedas e enviam proposta direto no WhatsApp.
+                  Profissionais avaliados e verificados entram em contacto com você em instantes!
                 </p>
               </div>
 
@@ -1191,77 +1454,64 @@ export default function App() {
                 <div className="mb-4 flex h-10 w-10 items-center justify-center rounded-full bg-[#0052cc] font-bold text-white">
                   3
                 </div>
-                <h3 className="mb-2 text-lg font-bold text-slate-900">Negocie e avalie</h3>
+                <h3 className="mb-2 text-lg font-bold text-slate-900">3. Escolha o melhor</h3>
                 <p className="text-sm leading-relaxed text-slate-600">
-                  Combine o preço final direto com o profissional e, após a conclusão, avalie de 1 a
-                  5 estrelas na plataforma.
+                  Negocie direto com eles ou contrate com preço transparente. Fácil como nunca foi
+                  antes!
                 </p>
               </div>
             </div>
           </section>
 
-          {/* ORÇAMENTOS DIRETOS & EMPRESA VERIFICADA COM AVALIAÇÃO */}
-          <section id="precos" className="border-y border-slate-200 bg-white py-16">
-            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-              <div className="mb-10 flex flex-col justify-between gap-4 md:flex-row md:items-end">
-                <div>
-                  <span className="text-xs font-bold uppercase tracking-wider text-[#0052cc]">
-                    Sem Preço Fixo na Vitrine
-                  </span>
-                  <h2 className="mt-1 text-2xl font-extrabold text-slate-900 sm:text-3xl">
-                    Peça orçamento gratuito em Moçambique
-                  </h2>
-                  <p className="mt-1 text-sm text-slate-600">
-                    O cliente não paga dentro da plataforma. O orçamento é personalizado e negociado
-                    direto via WhatsApp.
-                  </p>
-                </div>
-                <div className="flex items-center gap-4">
-                  <button
-                    type="button"
-                    onClick={() => openQuoteModal('', heroCity)}
-                    className="text-sm font-semibold text-[#0052cc] hover:underline"
-                  >
-                    Pedir orçamento grátis &rarr;
-                  </button>
-                </div>
-              </div>
-
-              <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
-                {AVERAGE_PRICES.map((item) => (
-                  <div
-                    key={item.title}
-                    className="flex flex-col justify-between rounded-2xl border border-slate-200 p-5 transition hover:border-blue-300 hover:shadow-md"
-                  >
-                    <div>
-                      <div className="mb-3 flex items-start justify-between">
-                        <span className="rounded-md bg-blue-50 px-2.5 py-1 text-xs font-semibold text-[#003e9c]">
-                          {item.badge}
-                        </span>
-                        <span className="text-xs text-slate-400">★ {item.rating}</span>
-                      </div>
-                      <h3 className="text-lg font-bold text-slate-900">{item.title}</h3>
-                      <p className="mt-1 text-xs text-slate-500">{item.desc}</p>
-                    </div>
-                    <div className="mt-5 border-t border-slate-100 pt-4">
-                      <span className="block text-xs text-slate-400">Modelo de contratação</span>
-                      <span className="text-sm font-extrabold text-emerald-700">
-                        {item.range}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => openQuoteModal(item.prefill, heroCity)}
-                        className="mt-3 w-full rounded-lg bg-blue-50 py-2 text-xs font-semibold text-[#003e9c] transition hover:bg-[#0052cc] hover:text-white"
-                      >
-                        Pedir Orçamento Grátis
-                      </button>
-                    </div>
+          {/* BLOCOS DE CATEGORIA COM FOTO */}
+          <section className="mx-auto max-w-7xl px-4 pb-14 sm:px-6 lg:px-8">
+            <div className="grid gap-6 md:grid-cols-2">
+              {[
+                {
+                  img: heroTechnicianImg,
+                  alt: 'Profissional de reformas e reparos a trabalhar',
+                  title: 'Reformas e Reparos',
+                  text: 'Serviços de Reformas, Pintura, Canalização e Reparos para a sua casa ou empresa. Os melhores profissionais verificados prontos para resolver qualquer urgência.',
+                  cta: 'Pedir orçamento de reformas',
+                  prefill: 'Pedreiro e Alvenaria',
+                },
+                {
+                  img: serviceCleaningImg,
+                  alt: 'Serviços domésticos e limpeza de casa',
+                  title: 'Serviços Domésticos',
+                  text: 'Empregadas domésticas, diaristas, jardinagem e cuidados para o lar com identidade confirmada e histórico de avaliações reais de outros clientes.',
+                  cta: 'Pedir serviços domésticos',
+                  prefill: 'Limpeza Geral Residencial',
+                },
+              ].map((b) => (
+                <article
+                  key={b.title}
+                  className="overflow-hidden rounded-3xl border border-slate-200 bg-white shadow-sm"
+                >
+                  <div className="h-48 bg-gradient-to-br from-[#0a1f44] to-[#0052cc] sm:h-56">
+                    <img src={b.img} alt={b.alt} loading="lazy" className="h-full w-full object-cover" />
                   </div>
-                ))}
-              </div>
+                  <div className="p-6">
+                    <h3 className="text-xl font-extrabold text-slate-900">{b.title}</h3>
+                    <p className="mt-2 text-sm leading-relaxed text-slate-600">{b.text}</p>
+                    <button
+                      type="button"
+                      onClick={() => openQuoteModal(b.prefill, heroCity)}
+                      className="mt-5 rounded-xl bg-[#0052cc] px-5 py-2.5 text-sm font-bold text-white transition hover:bg-[#003e9c]"
+                    >
+                      {b.cta}
+                    </button>
+                  </div>
+                </article>
+              ))}
+            </div>
+          </section>
 
+          {/* ORÇAMENTOS DIRETOS & EMPRESA VERIFICADA COM AVALIAÇÃO */}
+          <section className="mx-auto max-w-7xl px-4 pb-10 sm:px-6 lg:px-8">
+            <div>
               {/* Perfil Público & Média de Avaliações Pós-Serviço */}
-              <div className="mt-8 flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:flex-row sm:items-center">
+              <div className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:flex-row sm:items-center">
                 <div className="flex items-start gap-3">
                   <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#0052cc] font-bold text-white">
                     TF
@@ -1534,11 +1784,22 @@ export default function App() {
             <div className="grid items-center gap-10 rounded-3xl bg-[#0a1f44] p-8 text-white shadow-xl sm:p-12 lg:grid-cols-2">
               <div>
                 <span className="mb-4 inline-block rounded-full bg-[#0052cc] px-3 py-1 text-xs font-bold uppercase">
-                  Para Empresas e Prestadores
+                  Portal Empresa TáFeito
                 </span>
                 <h2 className="mb-4 text-2xl font-extrabold leading-tight sm:text-4xl">
-                  Tem uma empresa de serviços? Conquiste novos clientes todos os dias.
+                  Contrate técnicos e talentos qualificados para a sua empresa
                 </h2>
+                <p className="mb-4 text-sm leading-relaxed text-blue-100 sm:text-base">
+                  Publique oportunidades temporárias ou permanentes, veja candidatos ordenados por
+                  compatibilidade e contrate profissionais com documentação validada.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => openAuth('register', 'empresa')}
+                  className="mb-6 rounded-xl bg-white px-5 py-3 text-sm font-bold text-[#0a1f44] transition hover:bg-blue-50"
+                >
+                  Criar conta Empresa
+                </button>
                 <p className="mb-6 text-sm leading-relaxed text-blue-100 sm:text-base">
                   No <strong>TáFeito</strong>, não cobramos comissões sobre o seu trabalho. A sua
                   empresa compra pacotes de <strong>Moedas</strong> em Meticais e só gasta moedas
@@ -1629,6 +1890,118 @@ export default function App() {
             </div>
           </section>
 
+          {/* COMO O TÁFEITO FUNCIONA PARA O PROFISSIONAL */}
+          <section id="para-profissionais" className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+            <div className="grid items-start gap-10 lg:grid-cols-2">
+              <div>
+                <h2 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">
+                  Como o TáFeito funciona para o Profissional?
+                </h2>
+                <p className="mt-2 text-slate-600">
+                  Cadastre-se, valide o seu BI, Passaporte ou DIRE, escolha até 5 categorias e
+                  comece a receber ofertas
+                </p>
+                <ol className="mt-6 space-y-3 text-sm text-slate-700">
+                  {[
+                    'Crie o seu cadastro profissional e escolha até 5 categorias de atuação.',
+                    'Envie o BI, Passaporte ou DIRE com data de validade para aprovação da equipa TáFeito.',
+                    'Após validação, receba notificações de ofertas nas suas categorias escolhidas.',
+                    'Receba 100% pelo serviço realizado (M-Pesa, e-Mola ou dinheiro), sem mensalidade!',
+                  ].map((t, i) => (
+                    <li key={t} className="flex items-start gap-3">
+                      <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[#0052cc] text-xs font-bold text-white">
+                        {i + 1}
+                      </span>
+                      <span className="pt-0.5">{t}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  openAuth('register', 'profissional', quickPhone, quickEmail);
+                }}
+                className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm"
+              >
+                <h3 className="text-lg font-extrabold text-slate-900">
+                  Cadastre-se como Profissional TáFeito
+                </h3>
+                <p className="mt-1 text-xs text-slate-500">
+                  Preencha os campos abaixo para iniciar o seu registo e submeter o seu documento
+                  para verificação:
+                </p>
+                <label className="mt-4 block text-xs font-bold text-slate-700" htmlFor="quick-phone">
+                  Telemóvel (+258) *
+                </label>
+                <div className="mt-1 flex overflow-hidden rounded-xl border border-slate-300 focus-within:border-[#0052cc]">
+                  <span className="flex items-center bg-slate-100 px-3 text-sm font-bold text-slate-600">
+                    +258
+                  </span>
+                  <input
+                    id="quick-phone"
+                    type="tel"
+                    required
+                    inputMode="numeric"
+                    value={quickPhone}
+                    onChange={(e) => setQuickPhone(e.target.value.replace(/[^\d\s]/g, ''))}
+                    placeholder="84 123 4567"
+                    className="w-full px-3 py-2.5 text-sm outline-none"
+                  />
+                </div>
+                <label className="mt-3 block text-xs font-bold text-slate-700" htmlFor="quick-email">
+                  Email (opcional)
+                </label>
+                <input
+                  id="quick-email"
+                  type="email"
+                  value={quickEmail}
+                  onChange={(e) => setQuickEmail(e.target.value)}
+                  placeholder="nome@exemplo.com"
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2.5 text-sm outline-none focus:border-[#0052cc]"
+                />
+                <button
+                  type="submit"
+                  className="mt-4 w-full rounded-xl bg-[#0052cc] py-3 text-sm font-bold text-white transition hover:bg-[#003e9c]"
+                >
+                  Cadastre-se
+                </button>
+              </form>
+            </div>
+          </section>
+
+          {/* DICAS ANTES DE CONTRATAR */}
+          <section className="border-y border-slate-200 bg-white py-14">
+            <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+              <div className="mb-8">
+                <h2 className="text-2xl font-extrabold text-slate-900 sm:text-3xl">
+                  Dicas antes de contratar
+                </h2>
+                <p className="mt-1 text-sm text-slate-600">
+                  Informações úteis sobre diversos tipos de serviços e como são executados
+                </p>
+              </div>
+              <div className="grid gap-5 md:grid-cols-3">
+                {HOME_TIPS.map((tip) => (
+                  <article key={tip.title} className="flex flex-col justify-between rounded-2xl border border-slate-200 bg-slate-50 p-5">
+                    <div>
+                      <h3 className="text-base font-bold text-slate-900">{tip.title}</h3>
+                      <p className="mt-2 text-sm text-slate-600">{tip.text}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openQuoteModal(tip.prefill, heroCity)}
+                      className="mt-4 self-start text-sm font-bold text-[#0052cc] hover:underline"
+                    >
+                      {tip.cta}
+                    </button>
+                  </article>
+                ))}
+              </div>
+            </div>
+          </section>
+
           {/* SEGURANÇA & FAQ */}
           <section id="seguranca" className="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
             <div className="rounded-3xl border border-slate-200 bg-white p-8 shadow-sm sm:p-10">
@@ -1700,13 +2073,14 @@ export default function App() {
           idDocumentUrl={state.idDocumentUrl ?? ''}
           idDocumentType={state.idDocumentType}
           idDocumentNumber={state.idDocumentNumber}
+          idDocumentExpiry={state.idDocumentExpiry}
           leads={state.leads}
           walletTransactions={state.walletTransactions}
           coinTransactions={state.coinTransactions ?? []}
           businessConfig={state.businessConfig}
           ratingAvg={publicRatingStats.avg}
           statusBanner={statusBanner}
-          proMatchingProvinces={state.profile.proMatchingProvinces ?? ['Maputo Cidade', 'Maputo Província']}
+          proCategories={state.profile.proCategories ?? []}
           proNotificationsEnabled={state.profile.proNotificationsEnabled !== false}
           notifications={state.notifications ?? []}
           onChangeAvailability={handleChangeAvailability}
@@ -1730,6 +2104,7 @@ export default function App() {
           idDocumentUrl={state.idDocumentUrl ?? ''}
           idDocumentType={state.idDocumentType}
           idDocumentNumber={state.idDocumentNumber}
+          idDocumentExpiry={state.idDocumentExpiry}
           leads={state.leads}
           transactions={state.walletTransactions}
           coinTransactions={state.coinTransactions ?? []}
@@ -1807,47 +2182,41 @@ export default function App() {
           </div>
 
           <div>
-            <h4 className="mb-3 text-sm font-bold text-white">Serviços</h4>
+            <h4 className="mb-3 text-sm font-bold text-white">Principais Serviços</h4>
+            <ul className="space-y-2 text-xs text-blue-200">
+              {[
+                ['Eletricista', 'Eletricista Residencial'],
+                ['Canalizador', 'Canalizador'],
+                ['Reformas e Pintura', 'Pintura Residencial e Comercial'],
+                ['Serviços Domésticos', 'Limpeza Geral Residencial'],
+                ['Informática & Redes', 'Técnico de Informática'],
+              ].map(([label, prefill]) => (
+                <li key={label}>
+                  <button
+                    type="button"
+                    onClick={() => openQuoteModal(prefill, heroCity)}
+                    className="hover:text-white"
+                  >
+                    {label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+            <h4 className="mb-3 mt-6 text-sm font-bold text-white">Portais TáFeito</h4>
             <ul className="space-y-2 text-xs text-blue-200">
               <li>
-                <a href="#categorias" onClick={() => setView('client')} className="hover:text-white">
-                  Todos os serviços
-                </a>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => openQuoteModal('Limpeza Geral Residencial', heroCity)}
-                  className="hover:text-white"
-                >
-                  Limpeza
+                <button type="button" onClick={switchToClient} className="hover:text-white">
+                  Portal do Cliente
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => openQuoteModal('Reparação de Fugas e Torneiras', heroCity)}
-                  className="hover:text-white"
-                >
-                  Canalização
+                <button type="button" onClick={switchToProfissional} className="hover:text-white">
+                  Portal do Profissional
                 </button>
               </li>
               <li>
-                <button
-                  type="button"
-                  onClick={() => openQuoteModal('Instalações Elétricas Residenciais', heroCity)}
-                  className="hover:text-white"
-                >
-                  Eletricidade
-                </button>
-              </li>
-              <li>
-                <button
-                  type="button"
-                  onClick={() => openQuoteModal('Pintura Residencial e Comercial', heroCity)}
-                  className="hover:text-white"
-                >
-                  Pintura
+                <button type="button" onClick={switchToEmpresa} className="hover:text-white">
+                  Portal da Empresa
                 </button>
               </li>
             </ul>
@@ -1919,6 +2288,18 @@ export default function App() {
           <a href="/privacidade.html" className="underline hover:text-white">Política de Privacidade</a>
         </div>
       </footer>
+
+      <AuthModal
+        open={authModal.open}
+        mode={authModal.mode}
+        portal={authModal.portal}
+        prefillPhone={authModal.phone}
+        prefillEmail={authModal.email}
+        supportPhone={state.businessConfig.supportPhone}
+        onClose={() => setAuthModal((m) => ({ ...m, open: false }))}
+        onAuthenticated={handleAuthenticated}
+        onNotice={(m) => setStatusBanner(m)}
+      />
 
       <QuoteModal
         open={quoteModalOpen}

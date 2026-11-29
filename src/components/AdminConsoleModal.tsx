@@ -29,7 +29,7 @@ import type {
   LeadItem,
   SpecialtyItem,
 } from '../types/dajeito';
-import { idDocumentShortLabel, sanitizeImageDataUrl } from '../utils/security';
+import { idDocumentShortLabel, isIdDocumentExpired, sanitizeImageDataUrl } from '../utils/security';
 
 interface SecurityEventItem {
   id: string;
@@ -153,18 +153,29 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
     }
   }, []);
 
+  // Ao abrir a consola: limpa mensagens e carrega os dados do servidor (uma única vez).
   useEffect(() => {
     if (!open) return;
     setNotice(null);
     setError(null);
+    void loadAdminOverview();
+  }, [open, loadAdminOverview]);
+
+  // Mantém os dados em sincronia com o painel principal SEM apagar a mensagem de sucesso
+  // (antes, aprovar atualizava o painel e este efeito apagava logo o aviso e recarregava tudo).
+  useEffect(() => {
+    if (!open) return;
     const drafts: Record<string, number> = {};
-    for (const s of specialties) {
-      drafts[s.id] = s.unlockCostCoins;
+    for (const sp of specialties) {
+      drafts[sp.id] = sp.unlockCostCoins;
     }
     setCoinDrafts(drafts);
+  }, [open, specialties]);
+
+  useEffect(() => {
+    if (!open) return;
     setServerKycProfiles(kycProfiles);
-    void loadAdminOverview();
-  }, [open, loadAdminOverview, kycProfiles, specialties]);
+  }, [open, kycProfiles]);
 
   const filteredSpecialties = useMemo(() => {
     const q = specialtySearch.trim().toLowerCase();
@@ -429,17 +440,20 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
             <div className="space-y-6">
               <div>
                 <h3 className="text-base font-extrabold text-slate-900">
-                  Validação de Identidade — BI ou Passaporte (KYC)
+                  Validação de Identidade — BI, Passaporte ou DIRE (Foto + Data de Validade)
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Apenas contas com estado <strong>Verificado</strong> podem desbloquear contactos de
-                  clientes.
+                  Apenas contas <strong>Verificadas</strong> e com documento dentro da validade recebem
+                  ofertas e desbloqueiam contactos de clientes. Documentos expirados não podem ser aprovados.
                 </p>
               </div>
 
               <div className="grid gap-4 md:grid-cols-2">
                 {serverKycProfiles.map((prof) => {
                   const safeImg = sanitizeImageDataUrl(prof.idDocumentUrl);
+                  const profMissing = !prof.idDocumentExpiry;
+                  const profExpired = !profMissing && isIdDocumentExpired(prof.idDocumentExpiry);
+                  const profBlockApprove = profMissing || profExpired;
                   return (
                     <div
                       key={prof.id}
@@ -479,7 +493,20 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           <span className="font-mono font-bold text-slate-700">
                             {prof.idDocumentNumber || 'Nº não indicado'}
                           </span>
+                          <span
+                            className={`rounded-md px-2 py-0.5 text-[11px] font-bold ${
+                              profBlockApprove ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'
+                            }`}
+                          >
+                            Validade: {prof.idDocumentExpiry || 'não indicada'}
+                            {profExpired ? ' (EXPIRADO)' : profMissing ? '' : ' (válido ✓)'}
+                          </span>
                         </p>
+                        {prof.proCategories && prof.proCategories.length > 0 && (
+                          <p className="mb-3 text-[11px] text-slate-500">
+                            Categorias: {prof.proCategories.join(', ')}
+                          </p>
+                        )}
 
                         {safeImg ? (
                           <img
@@ -497,12 +524,21 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                       <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-3">
                         <button
                           type="button"
-                          disabled={busyId === prof.id}
+                          disabled={busyId === prof.id || profBlockApprove}
+                          title={
+                            profBlockApprove
+                              ? 'Não é possível aprovar: a validade do documento falta ou está expirada.'
+                              : undefined
+                          }
                           onClick={() => void handleKycDecision(prof.id, 'Verificado')}
                           className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-60"
                         >
                           <BadgeCheck className="h-3.5 w-3.5" />
-                          <span>Aprovar {idDocumentShortLabel(prof.idDocumentType)}</span>
+                          <span>
+                            {busyId === prof.id
+                              ? 'A aprovar…'
+                              : `Aprovar ${idDocumentShortLabel(prof.idDocumentType)} e liberar ofertas`}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -527,6 +563,9 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   <div className="grid gap-3 md:grid-cols-2">
                     {cloudUsers.map((cu) => {
                       const safeImg = sanitizeImageDataUrl(cu.idDocumentUrl);
+                      const cuMissing = !cu.idDocumentExpiry || !cu.idDocumentUrl;
+                      const cuExpired = !!cu.idDocumentExpiry && isIdDocumentExpired(cu.idDocumentExpiry);
+                      const cuBlockApprove = cuMissing || cuExpired;
                       return (
                         <div
                           key={cu.uid}
@@ -564,7 +603,20 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                             <span className="font-mono font-bold text-slate-700">
                               {cu.idDocumentNumber || 'Nº não indicado'}
                             </span>
+                            <span
+                              className={`rounded px-2 py-0.5 text-[11px] font-bold ${
+                                cuBlockApprove ? 'bg-red-100 text-red-700' : 'bg-emerald-100 text-emerald-800'
+                              }`}
+                            >
+                              Validade: {cu.idDocumentExpiry || 'não indicada'}
+                              {cuExpired ? ' (EXPIRADO)' : ''}
+                            </span>
                           </p>
+                          {cu.proCategories && cu.proCategories.length > 0 && (
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Categorias: {cu.proCategories.join(', ')}
+                            </p>
+                          )}
                           {safeImg && (
                             <img
                               src={safeImg}
@@ -575,9 +627,14 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                           <div className="mt-3 flex gap-2">
                             <button
                               type="button"
-                              disabled={busyId === `fs-${cu.uid}`}
+                              disabled={busyId === `fs-${cu.uid}` || cuBlockApprove}
+                              title={
+                                cuBlockApprove
+                                  ? 'Não é possível aprovar: falta o documento ou a validade, ou está expirada.'
+                                  : undefined
+                              }
                               onClick={() => void handleCloudUserKyc(cu.uid, 'Verificado')}
-                              className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
+                              className="flex-1 rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:cursor-not-allowed disabled:opacity-50"
                             >
                               Aprovar na Nuvem
                             </button>
@@ -907,7 +964,7 @@ export const AdminConsoleModal: React.FC<AdminConsoleModalProps> = ({
                   <ul className="mt-2 list-disc space-y-1.5 pl-4 text-xs text-slate-600">
                     <li>
                       Valide os BIs dos primeiros técnicos aqui na aba{' '}
-                      <strong>Aprovar BIs</strong> antes de abrir anúncios.
+                      <strong>Aprovar identidades</strong> antes de abrir anúncios.
                     </li>
                     <li>
                       Ajuste o valor em moedas das <strong>61 Especialidades</strong> conforme a

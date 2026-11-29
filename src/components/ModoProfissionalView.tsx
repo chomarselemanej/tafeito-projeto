@@ -18,7 +18,9 @@ import {
   User,
   Wallet,
 } from 'lucide-react';
-import { COIN_PACKAGES, MOZ_HIERARCHICAL_LOCATIONS } from '../data/dajeitoData';
+import { COIN_PACKAGES, leadMatchesProCategories, MAX_PRO_CATEGORIES } from '../data/dajeitoData';
+import { isIdDocumentExpired, idDocumentShortLabel } from '../utils/security';
+import { ProCategoryPicker } from './ProCategoryPicker';
 import { IdDocumentUploader } from './IdDocumentUploader';
 import { formatIsoDatePt, FullCalendarPicker } from './FullCalendarPicker';
 import {
@@ -47,13 +49,14 @@ interface ModoProfissionalViewProps {
   idDocumentUrl: string;
   idDocumentType?: IdDocumentType;
   idDocumentNumber?: string;
+  idDocumentExpiry?: string;
   leads: LeadItem[];
   walletTransactions: WalletTransaction[];
   coinTransactions: CoinTransaction[];
   businessConfig: BusinessConfig;
   ratingAvg: number;
   statusBanner: string | null;
-  proMatchingProvinces: string[];
+  proCategories: string[];
   proNotificationsEnabled: boolean;
   notifications: ProNotificationItem[];
   onChangeAvailability: (next: AvailabilityMode) => void;
@@ -62,9 +65,9 @@ interface ModoProfissionalViewProps {
   onUnlockLead: (leadId: string) => void;
   onCompleteLead: (leadId: string) => void;
   onReportLead: (leadId: string, reason: string) => void;
-  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string) => void;
+  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string, expiry: string) => void;
   onSaveProProfile: (fullName: string, bio: string) => void;
-  onSaveMatchingPreferences: (provinces: string[], notificationsEnabled: boolean) => void;
+  onSaveMatchingPreferences: (categories: string[], notificationsEnabled: boolean) => void;
   onMarkNotificationsRead: () => void;
 }
 
@@ -122,13 +125,14 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
   idDocumentUrl,
   idDocumentType,
   idDocumentNumber,
+  idDocumentExpiry,
   leads,
   walletTransactions,
   coinTransactions,
   businessConfig,
   ratingAvg,
   statusBanner,
-  proMatchingProvinces,
+  proCategories,
   proNotificationsEnabled,
   notifications,
   onChangeAvailability,
@@ -150,7 +154,9 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
   const [profileSavedNote, setProfileSavedNote] = useState<string | null>(null);
   const [matchingOnly, setMatchingOnly] = useState(false);
   const [showNotifPanel, setShowNotifPanel] = useState(false);
-  const [provincesDraft, setProvincesDraft] = useState<string[]>(proMatchingProvinces);
+  const [categoriesDraft, setCategoriesDraft] = useState<string[]>(proCategories);
+  const docExpired = isIdDocumentExpired(idDocumentExpiry);
+  const canReceiveOffers = kycStatus === 'Verificado' && !docExpired;
   const [notifEnabledDraft, setNotifEnabledDraft] = useState<boolean>(proNotificationsEnabled);
   const [calendarDateView, setCalendarDateView] = useState<string>('');
   const [blockedDates, setBlockedDates] = useState<string[]>([]);
@@ -161,14 +167,12 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
   );
 
   const isLeadMatch = (lead: LeadItem): boolean => {
-    if (proMatchingProvinces.length === 0) return true;
-    const prov = (lead.province || lead.city || '').toLowerCase();
-    return proMatchingProvinces.some((p) => prov.includes(p.toLowerCase()));
+    return leadMatchesProCategories(lead, proCategories);
   };
 
   const matchedLeads = useMemo(
     () => leads.filter((l) => isLeadMatch(l)),
-    [leads, proMatchingProvinces]
+    [leads, proCategories]
   );
 
   const displayedLeads = matchingOnly ? matchedLeads : leads;
@@ -349,13 +353,24 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
                 Esgotado (3/3)
               </span>
             ) : (
-              <button
-                type="button"
-                onClick={() => onUnlockLead(lead.id)}
-                className="rounded-xl bg-[#0052cc] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#003e9c]"
-              >
-                Desbloquear Contacto ({costCoins} Moedas)
-              </button>
+              canReceiveOffers ? (
+                <button
+                  type="button"
+                  onClick={() => onUnlockLead(lead.id)}
+                  className="rounded-xl bg-[#0052cc] px-4 py-2.5 text-xs font-bold text-white transition hover:bg-[#003e9c]"
+                >
+                  Desbloquear Contacto ({costCoins} Moedas)
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled
+                  className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-xl bg-slate-200 px-4 py-2.5 text-xs font-bold text-slate-500"
+                >
+                  <Lock className="h-3.5 w-3.5" />
+                  Bloqueado (aguarda validação do documento)
+                </button>
+              )
             )}
           </div>
         )}
@@ -438,7 +453,7 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             <div className="flex items-center gap-2">
               <Bell className="h-4 w-4 text-[#0052cc]" />
               <h3 className="text-sm font-extrabold text-slate-900">
-                Notificações de Matching Automático ({notifications.length})
+                Notificações de Trabalhos ({notifications.length})
               </h3>
             </div>
             <div className="flex items-center gap-2">
@@ -448,7 +463,7 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
                   onClick={() => {
                     void Notification.requestPermission().then((perm) => {
                       if (perm === 'granted') {
-                        onSaveMatchingPreferences(provincesDraft, true);
+                        onSaveMatchingPreferences(categoriesDraft, true);
                         setNotifEnabledDraft(true);
                       }
                     });
@@ -566,18 +581,27 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
         </div>
       </div>
 
-      {/* Aviso de KYC Pendente (sem auto-aprovação) */}
-      {kycStatus !== 'Verificado' && (
+      {/* Bloqueio de ofertas até aprovação do administrador (e documento dentro da validade) */}
+      {!canReceiveOffers && (
         <div className="mb-6 flex flex-col justify-between gap-3 rounded-2xl border border-amber-300 bg-amber-50 p-4 text-sm text-amber-900 sm:flex-row sm:items-center">
           <div className="flex items-start gap-2.5">
             <ShieldAlert className="mt-0.5 h-5 w-5 shrink-0 text-amber-600" />
             <div>
               <p className="font-bold">
-                Cadastro em análise externa ({kycStatus})
+                {docExpired
+                  ? 'Documento expirado — recebimento de ofertas bloqueado'
+                  : kycStatus === 'Rejeitado'
+                    ? 'Documento rejeitado — recebimento de ofertas bloqueado'
+                    : 'Aguardando Validação do Administrador — recebimento de ofertas bloqueado até aprovação'}
               </p>
               <p className="text-xs text-amber-800">
-                A aprovação de BI e validação de conta não são autónomas: aguardam verificação da
-                equipa operacional da TáFeito antes de desbloquear contactos.
+                {idDocumentNumber
+                  ? `O seu documento (${idDocumentShortLabel(idDocumentType)} ${idDocumentNumber}${
+                      idDocumentExpiry ? ` · Validade: ${idDocumentExpiry}` : ''
+                    }) ${docExpired ? 'está fora da validade. Envie um documento válido.' : 'está em análise pela equipa TáFeito.'}`
+                  : 'Envie o seu BI, Passaporte ou DIRE com data de validade para análise.'}{' '}
+                Assim que o administrador aprovar, começará a receber notificações de trabalhos nas
+                suas categorias escolhidas.
               </p>
             </div>
           </div>
@@ -586,7 +610,7 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             onClick={() => setSubTab('perfil')}
             className="shrink-0 rounded-xl border border-amber-400 bg-white px-3.5 py-2 text-xs font-bold text-amber-900 hover:bg-amber-100"
           >
-            Ver / Atualizar identidade
+            Ver / Atualizar documento
           </button>
         </div>
       )}
@@ -654,10 +678,10 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
           <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
             <div>
               <h2 className="text-xl font-extrabold text-slate-900">
-                Trabalhos perto de si ({displayedLeads.length})
+                Pedidos de Clientes nas suas Categorias ({displayedLeads.length})
               </h2>
               <p className="text-xs text-slate-500">
-                Matching automático ativo para: {proMatchingProvinces.join(', ') || 'Todo Moçambique'}
+                Notificações ativas para: {proCategories.join(', ') || 'todas as categorias (escolha até 5 no Perfil)'}
               </p>
             </div>
             <div className="flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white p-1">
@@ -913,7 +937,8 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             idDocumentUrl={idDocumentUrl}
             idDocumentType={idDocumentType}
             idDocumentNumber={idDocumentNumber}
-            helpText="Pode validar a sua identidade com o BI ou com o Passaporte. A aprovação é realizada exclusivamente pela equipa externa da TáFeito (não há aprovação autónoma no aplicativo)."
+            idDocumentExpiry={idDocumentExpiry}
+            helpText="Valide a sua identidade com BI, Passaporte ou DIRE (data de validade obrigatória; documentos expirados não são aceites). A aprovação é realizada exclusivamente pela equipa externa da TáFeito (não há aprovação autónoma no aplicativo)."
             onSubmit={onUploadBi}
             onSubmitted={(t) =>
               setProfileSavedNote(
@@ -957,15 +982,16 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             />
           </div>
 
-          {/* Matching Automático por Província & Notificações */}
+          {/* Categorias para Notificações de Trabalhos (até 5) */}
           <div className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h3 className="text-sm font-extrabold text-slate-900">
-                  Zonas de Matching Automático &amp; Alertas
+                  Categorias para Notificações de Trabalhos
                 </h3>
                 <p className="text-xs text-slate-500">
-                  Selecione as províncias onde aceita pedidos para receber notificações automáticas.
+                  Escolha até {MAX_PRO_CATEGORIES} categorias em que atua para receber pedidos dos
+                  clientes.
                 </p>
               </div>
               <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-bold text-slate-700">
@@ -978,30 +1004,12 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
                 <span>Alertas em tempo real</span>
               </label>
             </div>
-            <div className="mt-3 flex flex-wrap gap-2">
-              {MOZ_HIERARCHICAL_LOCATIONS.map((node) => {
-                const selected = provincesDraft.includes(node.province);
-                return (
-                  <button
-                    key={node.province}
-                    type="button"
-                    onClick={() => {
-                      setProvincesDraft((prev) =>
-                        selected
-                          ? prev.filter((p) => p !== node.province)
-                          : [...prev, node.province]
-                      );
-                    }}
-                    className={`rounded-lg px-2.5 py-1.5 text-xs font-bold transition ${
-                      selected
-                        ? 'bg-[#0052cc] text-white'
-                        : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
-                    }`}
-                  >
-                    {node.province}
-                  </button>
-                );
-              })}
+            <div className="mt-3">
+              <ProCategoryPicker
+                selected={categoriesDraft}
+                onChange={setCategoriesDraft}
+                counterLabel={`${categoriesDraft.length} / ${MAX_PRO_CATEGORIES} categorias selecionadas`}
+              />
             </div>
           </div>
 
@@ -1085,13 +1093,13 @@ export const ModoProfissionalView: React.FC<ModoProfissionalViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                onSaveMatchingPreferences(provincesDraft, notifEnabledDraft);
-                setProfileSavedNote('Zonas de matching e alertas guardados com sucesso.');
+                onSaveMatchingPreferences(categoriesDraft, notifEnabledDraft);
+                setProfileSavedNote('Preferências de categorias guardadas com sucesso.');
                 setTimeout(() => setProfileSavedNote(null), 3000);
               }}
               className="rounded-xl border border-[#0052cc] bg-white px-4 py-2.5 text-xs font-bold text-[#0052cc] hover:bg-blue-50"
             >
-              Guardar Matching
+              Guardar preferências de categorias
             </button>
             <button
               type="submit"

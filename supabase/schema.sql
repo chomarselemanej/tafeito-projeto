@@ -23,19 +23,34 @@ create table if not exists public.user_private (
   wallet_balance_mzn numeric not null default 0 check (wallet_balance_mzn >= 0),
   coins_balance      integer not null default 60 check (coins_balance >= 0),
   id_document_url    text not null default '' check (char_length(id_document_url) <= 400000),
-  id_document_type   text not null default 'BI' check (id_document_type in ('BI','Passaporte')),
+  id_document_type   text not null default 'BI' check (id_document_type in ('BI','Passaporte','DIRE')),
   id_document_number text not null default '' check (char_length(id_document_number) <= 20),
+  id_document_expiry date,
+  company_sector     text not null default '' check (char_length(company_sector) <= 120),
+  company_nuit       text not null default '' check (char_length(company_nuit) <= 30),
   updated_at         timestamptz not null default now()
 );
 
--- Bases de dados já criadas antes do suporte a Passaporte: acrescenta as colunas novas (seguro repetir)
+-- Bases de dados já criadas antes: acrescenta as colunas novas (seguro repetir)
 alter table public.user_private add column if not exists id_document_type   text not null default 'BI';
 alter table public.user_private add column if not exists id_document_number text not null default '';
-do $$ begin
-  alter table public.user_private add constraint user_private_id_document_type_chk check (id_document_type in ('BI','Passaporte'));
-exception when duplicate_object then null; end $$;
+alter table public.user_private add column if not exists id_document_expiry date;
+alter table public.user_private add column if not exists company_sector     text not null default '';
+alter table public.user_private add column if not exists company_nuit       text not null default '';
+alter table public.user_private drop constraint if exists user_private_id_document_type_check;
+alter table public.user_private drop constraint if exists user_private_id_document_type_chk;
+alter table public.user_private add constraint user_private_id_document_type_chk check (id_document_type in ('BI','Passaporte','DIRE'));
 do $$ begin
   alter table public.user_private add constraint user_private_id_document_number_chk check (char_length(id_document_number) <= 20);
+exception when duplicate_object then null; end $$;
+do $$ begin
+  alter table public.user_private add constraint user_private_company_chk check (char_length(company_sector) <= 120 and char_length(company_nuit) <= 30);
+exception when duplicate_object then null; end $$;
+
+-- Categorias de trabalho do profissional (até 5) para as notificações de ofertas
+alter table public.profiles add column if not exists pro_categories text[] not null default '{}';
+do $$ begin
+  alter table public.profiles add constraint profiles_pro_categories_chk check (cardinality(pro_categories) <= 5);
 exception when duplicate_object then null; end $$;
 
 create table if not exists public.admins (
@@ -158,6 +173,39 @@ create or replace function public.touch_updated_at()
 returns trigger language plpgsql as $$
 begin new.updated_at = now(); return new; end $$;
 
+-- Documento de identidade: nunca aceitar validade expirada; trocar o documento volta o estado a "Pendente"
+create or replace function public.guard_user_private_doc()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is not null and not public.is_admin() then
+    if new.id_document_expiry is distinct from old.id_document_expiry
+       and new.id_document_expiry is not null and new.id_document_expiry <= current_date then
+      raise exception 'documento_expirado: a data de validade do documento já passou';
+    end if;
+    if new.id_document_url is distinct from old.id_document_url
+       or new.id_document_type is distinct from old.id_document_type
+       or new.id_document_number is distinct from old.id_document_number
+       or new.id_document_expiry is distinct from old.id_document_expiry then
+      perform set_config('tafeito.kyc_reset', '1', true);
+      update public.profiles set kyc_status = 'Pendente' where id = new.user_id and kyc_status <> 'Pendente';
+      perform set_config('tafeito.kyc_reset', '', true);
+    end if;
+  end if;
+  return new;
+end $$;
+drop trigger if exists trg_user_private_doc on public.user_private;
+create trigger trg_user_private_doc before update on public.user_private
+  for each row execute function public.guard_user_private_doc();
+
+-- Login por email: devolve o telemóvel (conta criada com telemóvel + palavra-passe)
+create or replace function public.login_phone_for_email(p_email text)
+returns text language sql stable security definer set search_path = public, auth as $$
+  select u.phone from auth.users u join public.user_private p on p.user_id = u.id
+  where lower(p.email) = lower(trim(p_email)) and coalesce(u.phone, '') <> '' limit 1;
+$$;
+revoke all on function public.login_phone_for_email(text) from public;
+grant execute on function public.login_phone_for_email(text) to anon, authenticated;
+
 drop trigger if exists trg_profiles_touch on public.profiles;
 create trigger trg_profiles_touch before update on public.profiles
   for each row execute function public.touch_updated_at();
@@ -174,19 +222,36 @@ drop trigger if exists trg_user_private_touch on public.user_private;
 create trigger trg_user_private_touch before update on public.user_private
   for each row execute function public.touch_updated_at();
 
--- Novo utilizador (login Google): cria perfil + conta privada com 60 moedas
+-- Novo utilizador (Google ou telemóvel + palavra-passe): cria perfil + conta privada com 60 moedas
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
   v_name text;
+  v_meta jsonb := coalesce(new.raw_user_meta_data, '{}'::jsonb);
+  v_portal text;
+  v_cats text[];
+  v_contact_email text;
+  v_phone text;
 begin
   v_name := left(coalesce(
-    nullif(new.raw_user_meta_data->>'full_name', ''),
-    nullif(new.raw_user_meta_data->>'name', ''),
+    nullif(v_meta->>'full_name', ''),
+    nullif(v_meta->>'name', ''),
     nullif(split_part(coalesce(new.email, ''), '@', 1), ''),
     'Utilizador TáFeito'), 100);
-  insert into public.profiles (id, display_name) values (new.id, v_name) on conflict do nothing;
-  insert into public.user_private (user_id, email) values (new.id, left(coalesce(new.email, ''), 120)) on conflict do nothing;
+  v_portal := case when v_meta->>'portal' in ('cliente','profissional','empresa') then v_meta->>'portal' else 'profissional' end;
+  v_cats := coalesce(array(
+    select left(c, 60) from jsonb_array_elements_text(
+      case when jsonb_typeof(v_meta->'categories') = 'array' then v_meta->'categories' else '[]'::jsonb end
+    ) as c limit 5), '{}');
+  v_contact_email := left(coalesce(nullif(new.email, ''), nullif(v_meta->>'contact_email', ''), ''), 120);
+  v_phone := case when coalesce(new.phone, '') <> '' then '+' || left(new.phone, 20) else '' end;
+
+  insert into public.profiles (id, display_name, role, pro_categories)
+    values (new.id, v_name, v_portal, v_cats) on conflict do nothing;
+  insert into public.user_private (user_id, email, phone, company_sector, company_nuit)
+    values (new.id, v_contact_email, v_phone,
+            left(coalesce(v_meta->>'company_sector', ''), 120), left(coalesce(v_meta->>'company_nuit', ''), 30))
+    on conflict do nothing;
   return new;
 end $$;
 
@@ -201,14 +266,29 @@ insert into public.profiles (id, display_name)
 insert into public.user_private (user_id, email)
   select u.id, left(coalesce(u.email,''),120) from auth.users u on conflict do nothing;
 
--- O cliente NÃO pode alterar papel nem estado KYC (só o admin)
+-- O cliente NÃO pode alterar papel nem estado KYC (só o admin).
+-- O admin só pode VERIFICAR quem tem documento com número e data de validade ainda válida.
 create or replace function public.guard_profile_update()
 returns trigger language plpgsql security definer set search_path = public as $$
+declare
+  v_doc record;
 begin
   if auth.uid() is not null and not public.is_admin() then
     new.role := old.role;
-    new.kyc_status := old.kyc_status;
     new.id := old.id;
+    -- única exceção: o sistema repõe "Pendente" quando o utilizador troca o documento
+    if not (coalesce(current_setting('tafeito.kyc_reset', true), '') = '1' and new.kyc_status = 'Pendente') then
+      new.kyc_status := old.kyc_status;
+    end if;
+  elsif auth.uid() is not null and new.kyc_status = 'Verificado' and old.kyc_status is distinct from 'Verificado' then
+    select id_document_url, id_document_number, id_document_expiry into v_doc
+      from public.user_private where user_id = new.id;
+    if not found or coalesce(v_doc.id_document_url, '') = '' or coalesce(v_doc.id_document_number, '') = '' then
+      raise exception 'documento_em_falta: o utilizador ainda não enviou o documento de identidade';
+    end if;
+    if v_doc.id_document_expiry is null or v_doc.id_document_expiry <= current_date then
+      raise exception 'documento_expirado: a data de validade falta ou já passou';
+    end if;
   end if;
   return new;
 end $$;
@@ -249,6 +329,11 @@ begin
   if exists (select 1 from public.unlocks where lead_id = p_lead_id and pro_uid = v_uid) then
     return query select c.client_name, c.phone from public.lead_contacts c where c.lead_id = p_lead_id;
     return;
+  end if;
+
+  -- só profissionais aprovados pelo administrador (com documento válido) podem desbloquear ofertas
+  if coalesce((select kyc_status from public.profiles where id = v_uid), '') <> 'Verificado' then
+    raise exception 'kyc_required';
   end if;
 
   if v_lead.author_uid = v_uid then raise exception 'own_lead'; end if;
@@ -432,8 +517,8 @@ grant select on public.profiles, public.user_private, public.leads, public.lead_
                 public.vacancies, public.applications, public.transactions, public.reviews to authenticated;
 grant select on public.leads, public.vacancies, public.reviews to anon;
 
-grant update (display_name, pro_bio, availability, kyc_status, role) on public.profiles to authenticated; -- kyc/role são repostos pelo trigger se não for admin
-grant update (phone, id_document_url, id_document_type, id_document_number, email) on public.user_private to authenticated;
+grant update (display_name, pro_bio, availability, kyc_status, role, pro_categories) on public.profiles to authenticated; -- kyc/role são repostos pelo trigger se não for admin
+grant update (phone, id_document_url, id_document_type, id_document_number, id_document_expiry, company_sector, company_nuit, email) on public.user_private to authenticated;
 grant insert on public.leads to authenticated;
 grant update (status, description) on public.leads to authenticated;
 grant insert on public.lead_contacts to authenticated;

@@ -11,7 +11,7 @@ export type LeadUrgency =
 export type MaterialsProvider = 'Cliente fornece' | 'Profissional fornece';
 
 export type KycStatus = 'Pendente' | 'Verificado' | 'Rejeitado';
-export type IdDocumentType = 'BI' | 'Passaporte';
+export type IdDocumentType = 'BI' | 'Passaporte' | 'DIRE';
 
 export interface ServiceCategory {
   id: string;
@@ -88,6 +88,8 @@ export interface KycProfile {
   idDocumentUrl: string;
   idDocumentType?: IdDocumentType;
   idDocumentNumber?: string;
+  idDocumentExpiry?: string;
+  proCategories?: string[];
   status: KycStatus;
   ratingAvg: number;
   reviewsCount: number;
@@ -206,6 +208,7 @@ export interface TafeitoPersistedState {
     proRadiusKm: number;
     proRegionIds: string[];
     proMatchingProvinces?: string[];
+    proCategories?: string[];
     proNotificationsEnabled?: boolean;
     proSchedule: Record<string, string[]>;
   };
@@ -218,6 +221,7 @@ export interface TafeitoPersistedState {
   idDocumentUrl: string;
   idDocumentType?: IdDocumentType;
   idDocumentNumber?: string;
+  idDocumentExpiry?: string;
   kycProfiles: KycProfile[];
   specialties: SpecialtyItem[];
   leadReviews: LeadReview[];

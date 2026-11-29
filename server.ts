@@ -11,6 +11,7 @@ import {
   CREDIT_PACKAGES,
   INITIAL_PERSISTED_STATE,
   SERVICE_CATEGORIES,
+  sanitizeProCategories,
 } from './src/data/dajeitoData.ts';
 import {
   blockExposedFilesMiddleware,
@@ -165,8 +166,10 @@ function ensureStore(): TafeitoPersistedState {
             : INITIAL_PERSISTED_STATE.coinTransactions,
         kycStatus: parsed.kycStatus ?? INITIAL_PERSISTED_STATE.kycStatus,
         idDocumentUrl: parsed.idDocumentUrl ?? INITIAL_PERSISTED_STATE.idDocumentUrl,
-        idDocumentType: parsed.idDocumentType === 'Passaporte' ? 'Passaporte' : 'BI',
+        idDocumentType:
+          parsed.idDocumentType === 'Passaporte' || parsed.idDocumentType === 'DIRE' ? parsed.idDocumentType : 'BI',
         idDocumentNumber: parsed.idDocumentNumber ?? INITIAL_PERSISTED_STATE.idDocumentNumber,
+        idDocumentExpiry: parsed.idDocumentExpiry ?? INITIAL_PERSISTED_STATE.idDocumentExpiry,
         kycProfiles: (
           Array.isArray(parsed.kycProfiles) && parsed.kycProfiles.length > 0
             ? parsed.kycProfiles
@@ -412,8 +415,9 @@ app.put('/api/state', async (req, res) => {
     return;
   }
 
-  let nextIdDocumentType: 'BI' | 'Passaporte' | undefined;
+  let nextIdDocumentType: 'BI' | 'Passaporte' | 'DIRE' | undefined;
   let nextIdDocumentNumber: string | undefined;
+  let nextIdDocumentExpiry: string | undefined;
   if (incoming.idDocumentUrl !== undefined) {
     if (
       typeof incoming.idDocumentUrl !== 'string' ||
@@ -425,26 +429,44 @@ app.put('/api/state', async (req, res) => {
       return;
     }
     const rawType = incoming.idDocumentType ?? 'BI';
-    if (rawType !== 'BI' && rawType !== 'Passaporte') {
-      res.status(400).json({ error: 'Tipo de documento inválido. Use BI ou Passaporte.' });
+    if (rawType !== 'BI' && rawType !== 'Passaporte' && rawType !== 'DIRE') {
+      res.status(400).json({ error: 'Tipo de documento inválido. Use BI, Passaporte ou DIRE.' });
       return;
     }
     const rawNumber = String(incoming.idDocumentNumber ?? '')
       .toUpperCase()
       .replace(/[\s-]+/g, '');
     const numberOk =
-      rawType === 'Passaporte' ? /^[A-Z0-9]{6,12}$/.test(rawNumber) : /^\d{12}[A-Z]$/.test(rawNumber);
+      rawType === 'Passaporte'
+        ? /^[A-Z0-9]{6,12}$/.test(rawNumber)
+        : rawType === 'DIRE'
+          ? /^[A-Z0-9]{5,20}$/.test(rawNumber)
+          : /^\d{12}[A-Z]$/.test(rawNumber);
     if (!numberOk) {
       res.status(400).json({
         error:
           rawType === 'Passaporte'
             ? 'Número de passaporte inválido (6 a 12 letras/números).'
-            : 'Número de BI inválido (12 dígitos seguidos de 1 letra).',
+            : rawType === 'DIRE'
+              ? 'Número de DIRE inválido (5 a 20 letras/números).'
+              : 'Número de BI inválido (12 dígitos seguidos de 1 letra).',
       });
+      return;
+    }
+    const rawExpiry = String(incoming.idDocumentExpiry ?? '');
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(rawExpiry) || Number.isNaN(Date.parse(rawExpiry))) {
+      res.status(400).json({ error: 'A data de validade do documento é obrigatória.' });
+      return;
+    }
+    if (rawExpiry <= todayIso) {
+      res.status(400).json({ error: 'Documento expirado: insira um documento dentro da validade.' });
       return;
     }
     nextIdDocumentType = rawType;
     nextIdDocumentNumber = rawNumber;
+    nextIdDocumentExpiry = rawExpiry;
   }
 
   const nextAvailability =
@@ -540,6 +562,7 @@ app.put('/api/state', async (req, res) => {
           idDocumentUrl: incoming.idDocumentUrl,
           idDocumentType: nextIdDocumentType,
           idDocumentNumber: nextIdDocumentNumber,
+          idDocumentExpiry: nextIdDocumentExpiry,
           kycStatus: 'Pendente' as const,
         }
       : {}),
@@ -556,6 +579,9 @@ app.put('/api/state', async (req, res) => {
                   .map((p) => clampString(p, 60))
                   .filter(Boolean),
               }
+            : {}),
+          ...(Array.isArray(incoming.profile.proCategories)
+            ? { proCategories: sanitizeProCategories(incoming.profile.proCategories) }
             : {}),
           ...(Array.isArray(incoming.profile.proSpecialties)
             ? {
@@ -620,9 +646,19 @@ app.post('/api/leads/:leadId/unlock', sensitiveActionLimiter, (req, res) => {
 
   if (store.kycStatus !== 'Verificado') {
     res.status(403).json({
-      error: 'Conta Pendente: a validação do cadastro (BI/Passaporte) é realizada pela equipa operacional TáFeito.',
+      error: 'Recebimento de ofertas bloqueado: o documento (BI, Passaporte ou DIRE) aguarda aprovação do administrador TáFeito.',
     });
     return;
+  }
+  if (store.idDocumentExpiry) {
+    const now = new Date();
+    const todayIso = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    if (store.idDocumentExpiry <= todayIso) {
+      res.status(403).json({
+        error: 'O documento de identidade expirou. Envie um documento válido para voltar a receber ofertas.',
+      });
+      return;
+    }
   }
 
   const lead = store.leads.find((l) => l.id === leadId);
@@ -737,6 +773,7 @@ app.get('/api/admin/overview', requireAdmin, (_req, res) => {
     idDocumentUrl: store.idDocumentUrl,
     idDocumentType: store.idDocumentType,
     idDocumentNumber: store.idDocumentNumber,
+    idDocumentExpiry: store.idDocumentExpiry,
     kycProfiles: store.kycProfiles ?? [],
     specialties: store.specialties ?? ALL_61_SPECIALTIES,
     leads: store.leads,
@@ -752,12 +789,24 @@ app.post('/api/admin/kyc/:profileId/decision', requireAdmin, (req, res) => {
     return;
   }
   const nextStatus: 'Verificado' | 'Rejeitado' | 'Pendente' = rawStatus;
+  const todayLocal = new Date();
+  const todayIsoStr = `${todayLocal.getFullYear()}-${String(todayLocal.getMonth() + 1).padStart(2, '0')}-${String(todayLocal.getDate()).padStart(2, '0')}`;
 
   const profiles = store.kycProfiles ?? [];
   const target = profiles.find((p) => p.id === profileId);
   if (!target) {
     res.status(404).json({ error: 'Perfil KYC não encontrado.' });
     return;
+  }
+
+  if (nextStatus === 'Verificado') {
+    const expiry = target.isPrimaryAccount ? (store.idDocumentExpiry ?? target.idDocumentExpiry) : target.idDocumentExpiry;
+    if (!expiry || expiry <= todayIsoStr) {
+      res.status(400).json({
+        error: 'Não é possível aprovar: a data de validade do documento falta ou já expirou.',
+      });
+      return;
+    }
   }
 
   const nextProfiles = profiles.map((p) =>

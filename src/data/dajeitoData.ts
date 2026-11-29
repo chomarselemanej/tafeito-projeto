@@ -1020,3 +1020,105 @@ export const FAQ_ITEMS: FaqItem[] = [
       'O cliente pode concluir ou cancelar o pedido sem qualquer custo antes da deslocação. Caso um profissional ou empresa desbloqueie um contacto falso ou spam, pode enviar a denúncia para análise operacional da TáFeito.',
   },
 ];
+
+// =====================================================================
+// Categorias de trabalho do profissional (até 5) — substituem as províncias
+// nas notificações de ofertas.
+// =====================================================================
+export const MAX_PRO_CATEGORIES = 5;
+
+export interface ProCategory {
+  name: string;
+  emoji: string;
+  /** Palavras (sem acentos, minúsculas) que ligam um pedido a esta categoria. */
+  keywords: string[];
+}
+
+export const PRO_CATEGORIES: ProCategory[] = [
+  { name: 'Assistência Técnica', emoji: '🔧', keywords: ['assist', 'eletrodom', 'telemovel', 'telefone', 'reparacao de'] },
+  { name: 'Eletricista', emoji: '⚡', keywords: ['eletric', 'solar', 'inversor', 'quadro'] },
+  { name: 'Canalizador', emoji: '💧', keywords: ['canaliz', 'fuga', 'torneira', 'esquentador', 'sanita'] },
+  { name: 'Construção e Obras', emoji: '👷', keywords: ['pedreir', 'construc', 'obra', 'reforma', 'alvenaria', 'tijoleira', 'telhado'] },
+  { name: 'Pintura', emoji: '🎨', keywords: ['pint'] },
+  { name: 'Serviços Domésticos', emoji: '🏠', keywords: ['domest', 'limpeza', 'diarista', 'jardin', 'empregada', 'lavandaria'] },
+  { name: 'Informática e Redes', emoji: '💻', keywords: ['inform', 'wi-fi', 'wifi', 'rede', 'computador', 'software'] },
+  { name: 'Ar Condicionado e Frio', emoji: '❄️', keywords: ['ar condicionado', 'climat', 'refriger', 'frigor', 'camara fria'] },
+  { name: 'Aulas e Formação', emoji: '🎓', keywords: ['aula', 'explica', 'formacao', 'ingles', 'escolar'] },
+  { name: 'Eventos e Catering', emoji: '🎉', keywords: ['evento', 'catering', 'festa', 'fotograf', 'decorac', 'pastelaria'] },
+  { name: 'Moda e Beleza', emoji: '✂️', keywords: ['moda', 'beleza', 'cabeleir', 'manicure', 'maquilh', 'costur', 'barbeiro'] },
+  { name: 'Autos e Mecânica', emoji: '🚗', keywords: ['auto', 'mecanic', 'carro', 'viatura', 'pneu'] },
+];
+
+export const PRO_CATEGORY_NAMES: string[] = PRO_CATEGORIES.map((c) => c.name);
+
+export function normalizeForMatch(value: string): string {
+  return value.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+}
+
+/** Mantém só categorias válidas, sem repetidas, no máximo 5. */
+export function sanitizeProCategories(list: unknown): string[] {
+  if (!Array.isArray(list)) return [];
+  const out: string[] = [];
+  for (const item of list) {
+    if (typeof item === 'string' && PRO_CATEGORY_NAMES.includes(item) && !out.includes(item)) {
+      out.push(item);
+    }
+    if (out.length >= MAX_PRO_CATEGORIES) break;
+  }
+  return out;
+}
+
+/** Um pedido interessa ao profissional se corresponder a alguma das suas categorias. Sem categorias = todos. */
+export function leadMatchesProCategories(
+  lead: { service: string; description?: string },
+  categories: string[]
+): boolean {
+  if (categories.length === 0) return true;
+  const hay = normalizeForMatch(`${lead.service} ${lead.description ?? ''}`);
+  return categories.some((name) => {
+    const cat = PRO_CATEGORIES.find((c) => c.name === name);
+    if (!cat) return false;
+    return (
+      hay.includes(normalizeForMatch(cat.name)) ||
+      cat.keywords.some((k) => hay.includes(k))
+    );
+  });
+}
+
+// =====================================================================
+// Conteúdo da página inicial (marketplace direto)
+// =====================================================================
+export const HOME_TOP_SERVICES: { title: string; from: string; prefill: string }[] = [
+  { title: 'Montagem de móveis', from: 'A partir de 650 MT', prefill: 'Montagem de móveis' },
+  { title: 'Mudanças e Carretos', from: 'A partir de 1.500 MT', prefill: 'Mudanças e Carretos' },
+  { title: 'Serviço de Pedreiro', from: 'A partir de 900 MT', prefill: 'Serviço de Pedreiro' },
+  { title: 'Limpeza Residencial', from: 'A partir de 500 MT', prefill: 'Limpeza Residencial' },
+  { title: 'Instalação de Ar Condicionado', from: 'A partir de 1.200 MT', prefill: 'Instalação de Ar Condicionado' },
+];
+
+export const HOME_POPULAR_SERVICES: string[] = [
+  'Eletricista Residencial', 'Canalizador', 'Empregada Doméstica', 'Limpeza Residencial',
+  'Pintor', 'Montagem de móveis', 'Mudanças e Carretos', 'Serviço de Pedreiro',
+  'Técnico de Informática', 'Instalação de Ar Condicionado', 'Jardinagem', 'Cabeleireiro',
+];
+
+export const HOME_TIPS: { title: string; text: string; prefill: string; cta: string }[] = [
+  {
+    title: 'Como garantir a segurança na hora da contratação?',
+    text: 'Verifique sempre o selo de identidade validada (BI, Passaporte ou DIRE dentro da validade) e as avaliações reais.',
+    prefill: '',
+    cta: 'Pedir serviço →',
+  },
+  {
+    title: 'O que verificar antes de contratar um eletricista?',
+    text: 'Descreva o problema com detalhes para receber um orçamento justo e sem surpresas no final.',
+    prefill: 'Eletricista Residencial',
+    cta: 'Pedir orçamento →',
+  },
+  {
+    title: 'Qual a diferença entre diarista e empregada doméstica?',
+    text: 'Saiba qual modalidade de contratação melhor atende à rotina da sua residência ou escritório.',
+    prefill: 'Empregada Doméstica',
+    cta: 'Pedir serviço →',
+  },
+];

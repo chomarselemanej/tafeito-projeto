@@ -1,3 +1,4 @@
+import { sendOtp, verifyOtp } from '../services/otpClient';
 import React, { useEffect, useMemo, useState } from 'react';
 import { CalendarDays, Crosshair, KeyRound, MapPin, Search, Sparkles, X } from 'lucide-react';
 import { ALL_61_SPECIALTIES, MOZ_HIERARCHICAL_LOCATIONS } from '../data/dajeitoData';
@@ -218,37 +219,18 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({
   };
 
   const handleSendOtp = async () => {
-    if (!phone.trim() || phone.replace(/\D/g, '').length < 9) {
-      setOtpError('Introduza um número de telemóvel válido com 9 dígitos.');
-      return;
-    }
     setOtpError(null);
     setOtpSending(true);
     try {
-      const res = await fetch('/api/otp/send', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({ phone, channel: otpChannel }),
-      });
-      const data = (await res.json()) as {
-        ok?: boolean;
-        message?: string;
-        error?: string;
-      };
-      if (!res.ok) {
-        setOtpError(data.error || 'Erro ao enviar código OTP.');
+      const result = await sendOtp(phone, otpChannel);
+      if (!result.ok) {
+        setOtpError(result.error);
         return;
       }
       setOtpSent(true);
-      setOtpHint(
-        data.message ||
-          'Código enviado! Introduza os 4 dígitos recebidos para validar o seu contacto.'
-      );
-    } catch {
-      setOtpError('Erro de ligação ao enviar o código OTP.');
+      setOtpHint(result.message);
+      // Contingência: se o SMS/WhatsApp falhou, o código aparece e já vem preenchido.
+      if (result.mode === 'fallback') setOtpCode(result.fallbackCode);
     } finally {
       setOtpSending(false);
     }
@@ -270,22 +252,11 @@ export const QuoteModal: React.FC<QuoteModalProps> = ({
 
     setOtpVerifying(true);
     try {
-      const res = await fetch('/api/otp/verify', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Requested-With': 'XMLHttpRequest',
-        },
-        body: JSON.stringify({ phone, code: otpCode.trim() }),
-      });
-      const data = (await res.json()) as { ok?: boolean; error?: string };
-      if (!res.ok || !data.ok) {
-        setOtpError(data.error || 'Código OTP inválido ou expirado.');
+      const verified = await verifyOtp(phone, otpCode.trim());
+      if (!verified.ok) {
+        setOtpError(verified.error || 'Código OTP inválido ou expirado.');
         return;
       }
-    } catch {
-      setOtpError('Erro de ligação ao validar o código OTP.');
-      return;
     } finally {
       setOtpVerifying(false);
     }

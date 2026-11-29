@@ -46,14 +46,50 @@ export function sanitizeExternalUrl(url: string | undefined): string {
   return '#';
 }
 
-export const ID_DOCUMENT_TYPES = ['BI', 'Passaporte'] as const;
+export const ID_DOCUMENT_TYPES = ['BI', 'Passaporte', 'DIRE'] as const;
 
 export function idDocumentLabel(type: string | undefined): string {
-  return type === 'Passaporte' ? 'Passaporte' : 'Bilhete de Identidade (BI)';
+  if (type === 'Passaporte') return 'Passaporte';
+  if (type === 'DIRE') return 'DIRE (Documento de Identificação e Residência de Estrangeiro)';
+  return 'Bilhete de Identidade (BI)';
 }
 
 export function idDocumentShortLabel(type: string | undefined): string {
-  return type === 'Passaporte' ? 'Passaporte' : 'BI';
+  if (type === 'Passaporte') return 'Passaporte';
+  if (type === 'DIRE') return 'DIRE';
+  return 'BI';
+}
+
+export function todayIso(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Primeiro dia em que o documento ainda é aceite (amanhã). */
+export function minExpiryIso(): string {
+  const d = new Date();
+  d.setDate(d.getDate() + 1);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+/** Data de validade obrigatória; documentos expirados (ou que expiram hoje) são recusados. */
+export function validateIdDocumentExpiry(expiry: string, label = 'documento'): string | null {
+  if (!expiry || !/^\d{4}-\d{2}-\d{2}$/.test(expiry) || Number.isNaN(Date.parse(expiry))) {
+    return `Indique a data de validade do ${label}.`;
+  }
+  if (expiry <= todayIso()) {
+    return `A data de validade do ${label} está expirada ou inválida. Insira um documento dentro da validade.`;
+  }
+  if (expiry > '2100-12-31') {
+    return 'Data de validade inválida.';
+  }
+  return null;
+}
+
+export function isIdDocumentExpired(expiry: string | undefined): boolean {
+  return !expiry || expiry <= todayIso();
 }
 
 /** Normaliza o número: maiúsculas, sem espaços nem hífenes. */
@@ -61,9 +97,15 @@ export function normalizeIdDocumentNumber(value: string): string {
   return value.toUpperCase().replace(/[\s-]+/g, '');
 }
 
-/** BI moçambicano: 12 dígitos + 1 letra. Passaporte: 6 a 12 caracteres alfanuméricos. */
+/** BI: 12 dígitos + 1 letra. Passaporte: 6 a 12 alfanuméricos. DIRE: 5 a 20 alfanuméricos. */
 export function validateIdDocumentNumber(type: string, value: string): string | null {
   const n = normalizeIdDocumentNumber(value);
+  if (type === 'DIRE') {
+    if (!/^[A-Z0-9]{5,20}$/.test(n)) {
+      return 'Número de DIRE inválido. Use 5 a 20 letras/números.';
+    }
+    return null;
+  }
   if (type === 'Passaporte') {
     if (!/^[A-Z0-9]{6,12}$/.test(n)) {
       return 'Número de passaporte inválido. Use 6 a 12 letras/números (sem símbolos).';

@@ -1,95 +1,67 @@
 import React, { useState } from 'react';
 import { FileCheck2 } from 'lucide-react';
 import type { IdDocumentType, KycStatus } from '../types/dajeito';
-import {
-  ID_DOCUMENT_TYPES,
-  idDocumentLabel,
-  idDocumentShortLabel,
-  normalizeIdDocumentNumber,
-  sanitizeImageDataUrl,
-  validateBiDataUrl,
-  validateBiImageFile,
-  validateIdDocumentNumber,
-} from '../utils/security';
+import { idDocumentLabel, isIdDocumentExpired, normalizeIdDocumentNumber } from '../utils/security';
+import { IdDocumentFields, validateIdDocumentDraft, type IdDocumentDraft } from './IdDocumentFields';
 
 interface IdDocumentUploaderProps {
   kycStatus: KycStatus;
   idDocumentUrl: string;
   idDocumentType?: IdDocumentType;
   idDocumentNumber?: string;
-  /** Texto auxiliar por baixo do título. */
+  idDocumentExpiry?: string;
   helpText: string;
-  onSubmit: (dataUrl: string, type: IdDocumentType, number: string) => void;
+  onSubmit: (dataUrl: string, type: IdDocumentType, number: string, expiry: string) => void;
   onSubmitted?: (type: IdDocumentType) => void;
 }
 
-/** Formulário de validação de identidade: BI ou Passaporte (tipo + número + fotografia). */
+/** Validação de identidade no painel: BI, Passaporte ou DIRE, com data de validade obrigatória. */
 export const IdDocumentUploader: React.FC<IdDocumentUploaderProps> = ({
   kycStatus,
   idDocumentUrl,
   idDocumentType,
   idDocumentNumber,
+  idDocumentExpiry,
   helpText,
   onSubmit,
   onSubmitted,
 }) => {
-  const [docType, setDocType] = useState<IdDocumentType>(idDocumentType === 'Passaporte' ? 'Passaporte' : 'BI');
-  const [docNumber, setDocNumber] = useState(idDocumentNumber || '');
-  const [pendingImage, setPendingImage] = useState<string>('');
+  const [draft, setDraft] = useState<IdDocumentDraft>({
+    type: idDocumentType ?? 'BI',
+    number: idDocumentNumber ?? '',
+    expiry: idDocumentExpiry ?? '',
+    image: '',
+  });
   const [error, setError] = useState<string | null>(null);
-
-  const currentImage = pendingImage || idDocumentUrl;
-  const safeImage = sanitizeImageDataUrl(currentImage);
-  const label = idDocumentLabel(docType);
-
-  const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
-    if (!file) return;
-    setError(null);
-    const fileErr = validateBiImageFile(file);
-    if (fileErr) {
-      setError(fileErr);
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const result = String(reader.result || '');
-      const dataErr = validateBiDataUrl(result);
-      if (dataErr) {
-        setError(dataErr);
-        return;
-      }
-      setPendingImage(result);
-    };
-    reader.readAsDataURL(file);
-  };
+  const expired = Boolean(idDocumentUrl) && isIdDocumentExpired(idDocumentExpiry);
 
   const handleSubmit = () => {
+    const err = validateIdDocumentDraft(draft);
+    if (err) {
+      setError(err);
+      return;
+    }
     setError(null);
-    const numErr = validateIdDocumentNumber(docType, docNumber);
-    if (numErr) {
-      setError(numErr);
-      return;
-    }
-    if (!pendingImage) {
-      setError(`Anexe uma fotografia do ${idDocumentShortLabel(docType)} antes de enviar.`);
-      return;
-    }
-    onSubmit(pendingImage, docType, normalizeIdDocumentNumber(docNumber));
-    setPendingImage('');
-    onSubmitted?.(docType);
+    onSubmit(draft.image, draft.type, normalizeIdDocumentNumber(draft.number), draft.expiry);
+    setDraft((d) => ({ ...d, image: '' }));
+    onSubmitted?.(draft.type);
   };
 
   return (
     <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4">
-      <div className="flex items-center gap-2">
-        <FileCheck2 className="h-5 w-5 text-[#0052cc]" />
+      <div className="flex items-start gap-2">
+        <FileCheck2 className="mt-0.5 h-5 w-5 shrink-0 text-[#0052cc]" />
         <div>
           <p className="text-sm font-bold text-slate-900">
-            Validação de identidade · {label} · Estado: {kycStatus}
+            Verificação de Identidade · {idDocumentLabel(draft.type)} · Estado: {kycStatus}
           </p>
           <p className="text-xs text-slate-600">{helpText}</p>
+          {idDocumentNumber && idDocumentExpiry && (
+            <p className={`mt-1 text-xs font-bold ${expired ? 'text-red-700' : 'text-slate-600'}`}>
+              Documento enviado: {idDocumentType ?? 'BI'} {idDocumentNumber} · Validade: {idDocumentExpiry}
+              {expired ? ' (EXPIRADO — envie um documento válido)' : ''}
+            </p>
+          )}
         </div>
       </div>
 
@@ -99,52 +71,11 @@ export const IdDocumentUploader: React.FC<IdDocumentUploaderProps> = ({
         </div>
       )}
 
-      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-        <div>
-          <label className="mb-1 block text-xs font-bold text-slate-700">Tipo de documento</label>
-          <div className="flex gap-2" role="radiogroup" aria-label="Tipo de documento de identificação">
-            {ID_DOCUMENT_TYPES.map((t) => (
-              <button
-                key={t}
-                type="button"
-                role="radio"
-                aria-checked={docType === t}
-                onClick={() => {
-                  setDocType(t);
-                  setError(null);
-                }}
-                className={`flex-1 rounded-lg border px-3 py-2 text-xs font-bold transition ${
-                  docType === t
-                    ? 'border-[#0052cc] bg-[#0052cc] text-white'
-                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#0052cc]'
-                }`}
-              >
-                {t === 'BI' ? 'Bilhete de Identidade' : 'Passaporte'}
-              </button>
-            ))}
-          </div>
-        </div>
-        <div>
-          <label className="mb-1 block text-xs font-bold text-slate-700">
-            Número do {idDocumentShortLabel(docType)}
-          </label>
-          <input
-            type="text"
-            value={docNumber}
-            onChange={(e) => setDocNumber(e.target.value)}
-            maxLength={20}
-            autoComplete="off"
-            placeholder={docType === 'BI' ? '110104598231B' : 'AB1234567'}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 font-mono text-sm uppercase focus:border-[#0052cc] focus:outline-none"
-          />
-        </div>
+      <div className="mt-3">
+        <IdDocumentFields draft={draft} onChange={setDraft} currentImage={idDocumentUrl} idPrefix="dash-doc" />
       </div>
 
       <div className="mt-3 flex flex-wrap items-center gap-3">
-        <label className="cursor-pointer rounded-lg border border-[#0052cc] bg-white px-3.5 py-2 text-xs font-bold text-[#0052cc] hover:bg-blue-50">
-          {safeImage ? `Trocar fotografia do ${idDocumentShortLabel(docType)}` : `Anexar fotografia do ${idDocumentShortLabel(docType)}`}
-          <input type="file" accept="image/png,image/jpeg,image/webp" className="hidden" onChange={handleFile} />
-        </label>
         <button
           type="button"
           onClick={handleSubmit}
@@ -152,24 +83,10 @@ export const IdDocumentUploader: React.FC<IdDocumentUploaderProps> = ({
         >
           Enviar para validação
         </button>
-        {pendingImage && (
-          <span className="text-[11px] font-bold text-amber-700">Imagem pronta — falta enviar.</span>
-        )}
+        <span className="text-[11px] text-slate-500">
+          Só poderá receber ofertas depois de o administrador aprovar a foto e a data de validade.
+        </span>
       </div>
-
-      {docType === 'Passaporte' && (
-        <p className="mt-2 text-[11px] text-slate-500">
-          Fotografe a página de dados do passaporte (a que tem a foto e o número), bem iluminada e sem cortes.
-        </p>
-      )}
-
-      {safeImage && (
-        <img
-          src={safeImage}
-          alt={`${label} anexado`}
-          className="mt-3 max-h-48 rounded-lg border border-slate-200 bg-white object-contain"
-        />
-      )}
     </div>
   );
 };

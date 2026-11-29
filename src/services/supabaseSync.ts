@@ -44,12 +44,18 @@ export interface UserBootstrap {
   idDocumentUrl: string;
   idDocumentType: IdDocumentType;
   idDocumentNumber: string;
+  idDocumentExpiry: string;
+  proCategories: string[];
   email: string;
   phone: string;
 }
 
 function asDocType(v: unknown): IdDocumentType {
-  return v === 'Passaporte' ? 'Passaporte' : 'BI';
+  return v === 'Passaporte' || v === 'DIRE' ? v : 'BI';
+}
+
+function asCategories(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string').slice(0, 5) : [];
 }
 
 type Row = Record<string, unknown>;
@@ -78,6 +84,8 @@ export async function ensureUserRecords(user: AppUser): Promise<UserBootstrap> {
     idDocumentUrl: String(priv?.id_document_url || ''),
     idDocumentType: asDocType(priv?.id_document_type),
     idDocumentNumber: String(priv?.id_document_number || ''),
+    idDocumentExpiry: String(priv?.id_document_expiry || ''),
+    proCategories: asCategories(pub?.pro_categories),
     email: String(priv?.email || user.email),
     phone: String(priv?.phone || ''),
   };
@@ -101,11 +109,20 @@ export async function updateUserProfileInDb(uid: string, displayName: string, pr
   ok(error, OperationType.UPDATE, `profiles/${uid}`);
 }
 
+export async function saveProCategoriesInDb(uid: string, categories: string[]): Promise<void> {
+  const { error } = await supabase
+    .from('profiles')
+    .update({ pro_categories: asCategories(categories) })
+    .eq('id', uid);
+  ok(error, OperationType.UPDATE, `profiles/${uid}`);
+}
+
 export async function uploadBiInDb(
   uid: string,
   idDocumentUrl: string,
   idDocumentType: IdDocumentType = 'BI',
-  idDocumentNumber = ''
+  idDocumentNumber = '',
+  idDocumentExpiry = ''
 ): Promise<void> {
   const { error } = await supabase
     .from('user_private')
@@ -113,6 +130,7 @@ export async function uploadBiInDb(
       id_document_url: idDocumentUrl.slice(0, 400000),
       id_document_type: asDocType(idDocumentType),
       id_document_number: idDocumentNumber.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 20),
+      id_document_expiry: idDocumentExpiry || null,
     })
     .eq('user_id', uid);
   ok(error, OperationType.UPDATE, `user_private/${uid}`);
@@ -309,6 +327,7 @@ export function subscribeUserPrivateAndLedger(
           idDocumentUrl: String(priv.id_document_url ?? ''),
           idDocumentType: asDocType(priv.id_document_type),
           idDocumentNumber: String(priv.id_document_number ?? ''),
+          idDocumentExpiry: String(priv.id_document_expiry ?? ''),
           email: String(priv.email ?? ''),
           phone: String(priv.phone ?? ''),
         });
@@ -319,6 +338,7 @@ export function subscribeUserPrivateAndLedger(
           kycStatus: (pub.kyc_status as KycStatus) || 'Pendente',
           availability: String(pub.availability ?? 'NOW'),
           proBio: String(pub.pro_bio ?? ''),
+          proCategories: asCategories(pub.pro_categories),
         });
       }
     } catch (error) {
@@ -416,12 +436,16 @@ export interface AdminUserRecord {
   idDocumentUrl: string;
   idDocumentType: IdDocumentType;
   idDocumentNumber: string;
+  idDocumentExpiry: string;
+  phone: string;
+  proCategories: string[];
+  role: string;
 }
 
 export async function fetchUsersForAdmin(): Promise<AdminUserRecord[]> {
   const [profiles, privates] = await Promise.all([
-    supabase.from('profiles').select('id, display_name, kyc_status, province').limit(1000),
-    supabase.from('user_private').select('user_id, email, id_document_url, id_document_type, id_document_number').limit(1000),
+    supabase.from('profiles').select('id, display_name, kyc_status, province, role, pro_categories').limit(1000),
+    supabase.from('user_private').select('user_id, email, phone, id_document_url, id_document_type, id_document_number, id_document_expiry').limit(1000),
   ]);
   ok(profiles.error, OperationType.LIST, 'profiles');
   ok(privates.error, OperationType.LIST, 'user_private');
@@ -437,13 +461,42 @@ export async function fetchUsersForAdmin(): Promise<AdminUserRecord[]> {
       idDocumentUrl: String(priv?.id_document_url || ''),
       idDocumentType: asDocType(priv?.id_document_type),
       idDocumentNumber: String(priv?.id_document_number || ''),
+      idDocumentExpiry: String(priv?.id_document_expiry || ''),
+      phone: String(priv?.phone || ''),
+      proCategories: asCategories(p.pro_categories),
+      role: String(p.role || ''),
     };
   });
 }
 
+/** Mensagem legível para erros do Supabase na consola de administração. */
+function friendlyAdminError(message: string): string {
+  if (message.includes('documento_expirado')) {
+    return 'Não é possível aprovar: a data de validade do documento falta ou já expirou.';
+  }
+  if (message.includes('documento_em_falta')) {
+    return 'Não é possível aprovar: o utilizador ainda não enviou o documento (foto e número).';
+  }
+  return message;
+}
+
 export async function adminSetUserKycStatusInDb(targetUid: string, nextStatus: KycStatus): Promise<void> {
-  const { error } = await supabase.from('profiles').update({ kyc_status: nextStatus }).eq('id', targetUid);
-  ok(error, OperationType.UPDATE, `profiles/${targetUid}`);
+  const { data, error } = await supabase
+    .from('profiles')
+    .update({ kyc_status: nextStatus })
+    .eq('id', targetUid)
+    .select('id, kyc_status');
+  if (error) {
+    const msg = typeof error.message === 'string' ? error.message : String(error);
+    console.error('Supabase Error: ', JSON.stringify({ error: msg, operationType: OperationType.UPDATE }));
+    throw new Error(friendlyAdminError(msg));
+  }
+  // O Supabase não dá erro quando as regras de segurança bloqueiam a alteração: devolve 0 linhas.
+  if (!data || data.length === 0) {
+    throw new Error(
+      'Sem permissão para alterar este utilizador. Confirme que a sua conta está na tabela "admins" (ver MIGRACAO-SUPABASE.md, passo 5).'
+    );
+  }
 }
 
 export async function adminRefundLeadInDb(params: {

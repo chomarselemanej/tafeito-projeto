@@ -38,6 +38,7 @@ interface EmpresaDashboardProps {
   idDocumentUrl: string;
   idDocumentType?: IdDocumentType;
   idDocumentNumber?: string;
+  idDocumentExpiry?: string;
   leads: LeadItem[];
   transactions: WalletTransaction[];
   coinTransactions: CoinTransaction[];
@@ -49,7 +50,7 @@ interface EmpresaDashboardProps {
   onOpenTopup: (amount: number) => void;
   onUnlockLead: (leadId: string) => void;
   onReportLead: (leadId: string, reason: string) => void;
-  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string) => void;
+  onUploadBi: (dataUrl: string, type: IdDocumentType, number: string, expiry: string) => void;
   onSaveBusinessConfig: (next: BusinessConfig) => void;
   onPublishVacancy: (vacancy: CompanyJobVacancy) => void;
   onToggleVacancyStatus: (vacancyId: string) => void;
@@ -82,6 +83,7 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
   idDocumentUrl,
   idDocumentType,
   idDocumentNumber,
+  idDocumentExpiry,
   leads,
   transactions,
   coinTransactions,
@@ -548,7 +550,8 @@ export const EmpresaDashboard: React.FC<EmpresaDashboardProps> = ({
             idDocumentUrl={idDocumentUrl}
             idDocumentType={idDocumentType}
             idDocumentNumber={idDocumentNumber}
-            helpText="Pode usar o BI ou o Passaporte. Ao enviar um novo documento, a conta aguarda análise externa pela equipa TáFeito (a aprovação não é autónoma)."
+            idDocumentExpiry={idDocumentExpiry}
+            helpText="Use BI, Passaporte ou DIRE com data de validade (documentos expirados não são aceites). Ao enviar um novo documento, a conta aguarda análise externa pela equipa TáFeito (a aprovação não é autónoma)."
             onSubmit={onUploadBi}
             onSubmitted={(t) =>
               setSavedNote(
